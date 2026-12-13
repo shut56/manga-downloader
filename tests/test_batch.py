@@ -644,17 +644,98 @@ class QueueTests(unittest.TestCase):
 
     def test_forbidden_images_are_retryable(self):
         self.mock_downloads()
+        login = Mock(page_source=self.driver.page_source + self.authorized_link)
+        login.get_cookies.return_value = [self.image_cookie("new")]
         self.request.return_value = httplib2.Response({"status": "403"}), b"denied"
-        self.queue(GROUP)
+        with (patch.object(batch.MangaDownGroup, "init_driver", side_effect=[self.driver, login]),
+              patch("builtins.input", return_value="") as prompt):
+            self.queue(GROUP)
+        prompt.assert_called_once()
+        self.assertEqual(self.request.call_count, 20)  # Two images, ten attempts each.
+        self.assertTrue(all("Cookie" not in c.kwargs["headers"] for c in self.request.call_args_list))
         self.assertIn("HTTP 403", self.out.getvalue())
         self.assertIn("Завершено операций: 0", self.out.getvalue())
         self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]), [GROUP])
         self.assertFalse(list(self.root.rglob("*.jpg")))
 
+    authorized_link = '<div class="chapters"><a class="chapter-link" href="/b/1/1?d=test"></a></div>'
+    image_page = """<script>rm_h.readerInit(['https://web.usagi.one/img/','',"p.jpg"])</script>"""
+
+    @staticmethod
+    def image_cookie(value):
+        return {"name": "sid", "value": value, "domain": "web.usagi.one", "path": "/img", "secure": True}
+
+    def test_integer_401_refreshes_cookies_and_continues_direct_download(self):
+        self.mock_downloads()
+        self.driver.page_source = self.authorized_link + self.image_page
+        cookie = self.image_cookie("old")
+        self.driver.get_cookies.return_value = [cookie]
+
+        def respond(url, headers, **kwargs):
+            if headers.get("Cookie") != "sid=new":
+                cookie["value"] = "new"
+                return httplib2.Response({"status": "401"}), b"denied"
+            return httplib2.Response({"status": "200"}), b"image"
+
+        self.request.side_effect = respond
+        batch.run_queue(GROUP, self.fmt, self.token)
+        self.assertEqual([c.kwargs["headers"].get("Cookie") for c in self.request.call_args_list],
+                         ["sid=old", "sid=new", "sid=new"])
+        batch.MangaDownGroup.init_driver.assert_called_once_with(headless=True)
+        for chapter in ("1", "2"):
+            self.assertEqual((self.root / "B/1" / chapter / "1.jpg").read_bytes(), b"image")
+        self.assertFalse(list(self.root.glob("*_retry*.txt")))
+        self.assertIn("Завершено операций: 1", self.out.getvalue())
+
+    def test_integer_403_recovers_after_one_login(self):
+        self.mock_downloads()
+        self.driver.page_source = self.image_page
+        login = Mock(page_source=self.authorized_link + self.image_page)
+        login.get_cookies.return_value = [self.image_cookie("new")]
+        self.request.side_effect = [(httplib2.Response({"status": "403"}), b"denied"),
+                                    (Mock(status=200), b"first"), (Mock(status=200), b"second")]
+        with (patch.object(batch.MangaDownGroup, "init_driver", side_effect=[self.driver, login]),
+              patch("builtins.input", return_value="") as prompt):
+            self.queue(GROUP)
+        prompt.assert_called_once()
+        self.assertEqual([c.kwargs["headers"].get("Cookie") for c in self.request.call_args_list],
+                         [None, "sid=new", "sid=new"])
+        self.assertEqual((self.root / "B/1/1/1.jpg").read_bytes(), b"first")
+        self.assertEqual((self.root / "B/1/2/1.jpg").read_bytes(), b"second")
+        self.assertIn("Завершено операций: 1", self.out.getvalue())
+        self.assertFalse(list(self.root.glob("*_retry*.txt")))
+
+    def test_persistent_integer_401_exhausts_direct_download(self):
+        self.mock_downloads()
+        self.driver.page_source = self.authorized_link + self.image_page
+        self.select.side_effect = lambda *_: {GROUP: {("1", "1")}}
+        self.request.return_value = httplib2.Response({"status": "401"}), b"denied"
+        with patch("manga_downloader.downloaders.group.convert_output_file") as convert:
+            batch.run_queue(GROUP, self.fmt, self.token)
+            convert.assert_not_called()
+        self.assertEqual(self.request.call_count, 10)
+        batch.MangaDownGroup.init_driver.assert_called_once_with(headless=True)
+        self.assertIn("HTTP 401", self.out.getvalue())
+        self.assertIn("Завершено операций: 0", self.out.getvalue())
+        self.assertEqual(list(batch.read_queue(self.root / "manga_retry.txt")[0]), [GROUP])
+        self.assertFalse(list(self.root.rglob("*.jpg")))
+
+    def test_success_and_transient_status_do_not_trigger_login(self):
+        self.mock_downloads()
+        self.request.side_effect = [(Mock(status=200), b"first"), (Mock(status=522), b""),
+                                    (Mock(status=200), b"second")]
+        with patch.object(batch.MangaDownGroup, "authenticate_for_current_chapter") as recover:
+            self.queue(GROUP)
+            recover.assert_not_called()
+        self.assertEqual(self.request.call_count, 3)
+        self.assertEqual((self.root / "B/1/2/1.jpg").read_bytes(), b"second")
+        self.assertFalse(list(self.root.glob("*_retry*.txt")))
+
     def mock_downloads(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(patch("os.getcwd", return_value=str(self.root)))
+        stack.enter_context(patch.object(Path, "cwd", return_value=self.root))
         stack.enter_context(patch("time.sleep"))
         stack.enter_context(patch("builtins.input", side_effect=AssertionError("unexpected input")))
         self.get = stack.enter_context(patch("requests.get"))

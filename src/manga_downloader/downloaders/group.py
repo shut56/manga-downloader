@@ -395,7 +395,7 @@ class MangaDownGroup:
                         )
 
                         # Если доступ запрещён, пробуем обновить cookies и повторить
-                        if resp.status in ("401", "403"):
+                        if resp.status in (401, 403):
                             print(f"Доступ к изображению запрещён ({resp.status}), обновляю cookies...")
 
                             if self.authenticated:
