@@ -3,6 +3,7 @@ import questionary
 from manga_downloader.exceptions import MangaDownloaderError
 from questionary import Style
 from manga_downloader.platforms.console_mode import quick_edit_disabled
+from manga_downloader.platforms.confirmation import confirmation_input
 from manga_downloader.batch.downloader import domain_of, queue_path, run_queue
 
 custom_style = Style([
@@ -55,7 +56,8 @@ def ask_token():
 def ask_continue():
     return questionary.confirm(
         "Скачать ещё одну мангу?",
-        style=custom_style
+        style=custom_style,
+        input=confirmation_input()
     ).ask()
 
 
