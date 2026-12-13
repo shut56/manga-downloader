@@ -145,3 +145,24 @@ Correctness, data integrity, and upstream compatibility take precedence over imp
 - Preserve the existing code style of upstream files.
 - Do not perform unrelated formatting or whitespace changes.
 - Do not apply repository-wide formatting or line-ending normalization without explicit approval.
+
+## 14. Changelog and versioning
+
+- Maintain CHANGELOG.md in English.
+- Follow Keep a Changelog 0.3.0 (https://keepachangelog.com/en/0.3.0/).
+- Follow Semantic Versioning 2.0.0.
+- Always keep an Unreleased section at the top.
+- Document notable changes in reverse chronological order.
+- Use ISO 8601 dates (YYYY-MM-DD).
+- Group changes under Added, Changed, Deprecated, Removed, Fixed, and Security as appropriate.
+- Omit empty change categories.
+- Describe changes from the user's perspective.
+- Do not copy Git commit history into the changelog.
+- Document only changes that have actually been implemented.
+- Record new changes under Unreleased.
+- Maintain Git tag comparison links for released versions.
+- Preserve existing release history.
+- Treat VERSION as the single source of truth for the application version.
+- Never increment the application version without explicit user approval.
+- Never create Git tags or releases without explicit user approval.
+- Never modify the application version during builds.
