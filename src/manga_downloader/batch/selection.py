@@ -119,9 +119,9 @@ class ChapterControl(UIControl):
             return [pointer, ("class:separator", row.title)]
         if len(row.value) == 1:
             url = row.value[0]
-            arrow = "▼" if url in tree.expanded else "▶"
+            indicator = "[-]" if url in tree.expanded else "[+]"
             total = len(tree.children[(url, None, None)])
-            label = f"{arrow} ({tree.counts[url]}/{total}) {row.title}"
+            label = f"{indicator} ({tree.counts[url]}/{total}) {row.title}"
             return [pointer, ("class:highlighted" if focused else "class:question", label)]
         checked = row.value in tree.checked
         marker = INDICATOR_SELECTED if checked else INDICATOR_UNSELECTED
