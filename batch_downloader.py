@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from batch_selection import select_batch
-from exceptions import DownloadError
+from exceptions import BrowserUnavailable, DownloadError
 from utils import sanitize_filename
 from mangadown_group import MangaDownGroup
 from mangadown_mlib import MangaDown_MLib
@@ -225,17 +225,25 @@ def run_queue(path, ask_format, ask_token, style=None):
 
         selected = select_batch(prepared, total, style) if prepared else {}
         skipped = {url for url in prepared if not selected[url]}
+        browser_error = None
         for index, url in enumerate(urls, 1):
             prefix = f"[{index}/{total}] {url}"
             if url in failures:
                 status = "ошибка подготовки"
             elif url in skipped:
                 status = "пропущено по выбору"
+            elif browser_error and urls[url] in GROUP_L:
+                failures[url] = browser_error
+                status = "Chrome недоступен, ссылка оставлена для повтора"
             else:
                 current = url
                 print(f"\n{prefix} — скачивание...")
                 try:
                     prepared[url].download(selected[url])
+                except BrowserUnavailable as error:
+                    browser_error = describe(error, tokens)
+                    failures[url] = browser_error
+                    status = f"ошибка — {browser_error}"
                 except Exception as error:
                     failures[url] = describe(error, tokens)
                     status = f"ошибка — {failures[url]}"

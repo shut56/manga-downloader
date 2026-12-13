@@ -17,6 +17,7 @@ import batch_selection
 import utils
 import main
 import batch_downloader as batch
+from exceptions import BrowserUnavailable
 
 
 LIB = "https://mangalib.me/ru/manga/a?lang=ru&x=1"
@@ -628,6 +629,33 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.get.call_count, 3)  # Одна HTML-страница Group и два запроса API MangaLib.
         self.request.assert_not_called()
         self.assertIn("Прервано: " + GROUP, self.out.getvalue())
+
+    def test_browser_unavailable_defers_only_selected_group_urls(self):
+        self.mock_downloads()
+        main.MangaDownGroup.init_driver.side_effect = BrowserUnavailable("Chrome недоступен")
+        self.select.side_effect = lambda *_: {
+            GROUP: {("1", "1")}, GROUP + "2": set(), LIB: {("1", "2")}, GROUP + "3": {("1", "2")}
+        }
+        self.queue(GROUP, GROUP + "2", LIB, GROUP + "3")
+        main.MangaDownGroup.init_driver.assert_called_once_with(headless=True)
+        self.select.assert_called_once()
+        self.request.assert_called_once()
+        self.assertEqual(self.get.call_args.kwargs["params"], {"volume": "1", "number": "2"})
+        self.assertIn("Завершено операций: 1", self.out.getvalue())
+        self.assertIn("Пропущено по выбору: 1", self.out.getvalue())
+        self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]),
+                         [GROUP, GROUP + "3"])
+
+    def test_interactive_browser_failure_escapes_chapter_retries(self):
+        self.mock_downloads()
+        self.driver.page_source = '<script>rm_h.readerInit("/static/deleted1.png")</script>'
+        main.MangaDownGroup.init_driver.side_effect = [self.driver, BrowserUnavailable("Ошибка запуска")]
+        self.queue(GROUP, GROUP + "2")
+        self.driver.quit.assert_called_once()
+        self.assertEqual(main.MangaDownGroup.init_driver.call_count, 2)
+        self.request.assert_not_called()
+        self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]),
+                         [GROUP, GROUP + "2"])
 
     def test_no_chapters(self):
         self.mock_downloads()

@@ -9,9 +9,9 @@ import requests
 import httplib2
 from bs4 import BeautifulSoup
 from utils import convert_output_file, check_status, sanitize_filename, request_image
-from selenium import webdriver
+from browser_lifecycle import BrowserLifecycle
 from selenium.webdriver.chrome.options import Options
-from exceptions import ChapterFetchError, DownloadError, MangaNotFoundError
+from exceptions import BrowserUnavailable, ChapterFetchError, DownloadError, MangaNotFoundError
 
 class MangaDownGroup:
     def __init__(self, url, dom, sel, auto_start=True, *, batch=None):
@@ -61,6 +61,7 @@ class MangaDownGroup:
         self.cookies = None
         self.authenticated = False
         self.PROFILE_DIR_NAME = "chrome_profile"
+        self.browser = BrowserLifecycle(self.profile_path)
 
         if batch:
             self.get_chapter_links(self.get_manga_data())
@@ -89,14 +90,12 @@ class MangaDownGroup:
             convert_output_file(self.cwd, self.manga_name, self.sel,
                                 selected=self.batch.archive_chapters if self.batch else None)
         finally:
-            if self.driver is not None:
-                try:
-                    self.driver.quit()
-                except Exception:
-                    pass
+            try:
+                self.browser.close(self.driver)
+            finally:
                 self.driver = None
-            if self.http is not None:
-                self.http.close()
+                if self.http is not None:
+                    self.http.close()
 
     def get_manga_data(self):
         """Получает название манги из HTML страницы."""
@@ -112,22 +111,14 @@ class MangaDownGroup:
 
     def init_driver(self, headless=True):
         """Создаёт Chrome WebDriver с постоянным профилем."""
-        os.makedirs(self.profile_path, exist_ok=True)
         chrome_options = Options()
-        chrome_options.add_argument(f"--user-data-dir={self.profile_path}")
         chrome_options.add_argument("--profile-directory=Default")
         if headless:
             chrome_options.add_argument("--headless=new")
         chrome_options.add_argument("--disable-gpu")
         chrome_options.add_argument("--no-sandbox")
         chrome_options.add_argument("--disable-dev-shm-usage")
-        driver = webdriver.Chrome(options=chrome_options)
-        try:
-            driver.command_executor.set_timeout(300)
-        except BaseException:
-            driver.quit()
-            raise
-        return driver
+        return self.browser.start(chrome_options)
 
     def get_chapter_links(self, page=None):
         """Получает ссылки на все главы (в обратном порядке, от старых к новым)."""
@@ -235,12 +226,8 @@ class MangaDownGroup:
         print("2. Вернитесь сюда и нажмите Enter.")
         print("=" * 70)
 
-        try:
-            self.driver.quit()
-        except Exception:
-            pass
-
-        self.driver = None
+        previous, self.driver = self.driver, None
+        self.browser.stop_driver(previous)
         self.driver = self.init_driver(headless=False)
         self.driver.get(self.url)
         input("\nПосле успешного входа нажмите Enter здесь... ")
@@ -359,6 +346,8 @@ class MangaDownGroup:
                     self.refresh_http_client()
                     break
 
+                except BrowserUnavailable:
+                    raise
                 except Exception as e:
                     if attempt >= max_attempts:
                         raise DownloadError(f"Ошибка при получении главы: {e}") from e
@@ -440,6 +429,8 @@ class MangaDownGroup:
                         time.sleep(random.uniform(0.25, 0.35))
                         break
 
+                    except BrowserUnavailable:
+                        raise
                     except Exception as e:
                         attempt += 1
                         if self.batch:
