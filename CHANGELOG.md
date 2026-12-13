@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Temporarily disable QuickEdit in the Windows console to prevent accidental mouse selection from pausing downloads.
 - On Windows, ChromeDriver and its browser processes are now tied to the downloader's lifetime. If Chrome fails to start and a verified orphaned session is cleared, the download retries once with the same chapter selection.
 - Fixed HTTP 403 errors on Seimanga in batch downloads by preserving the chapter Referer without its query parameters. Both modes now restrict cookies and tokens to their intended destinations.
 - Relative TXT queue paths now fall back to the application folder when the file is missing from the working directory. Missing files and invalid UTF-8 now have distinct error messages.

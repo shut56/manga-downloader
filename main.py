@@ -5,6 +5,7 @@ from mangadown_mlib import MangaDown_MLib
 from mangadown_group import MangaDownGroup
 from exceptions import MangaDownloaderError
 from questionary import Style
+from console_mode import quick_edit_disabled
 from batch_downloader import (
     M_LIB, H_LIB, GROUP_L, IMG_URLS, SERVICES, service, queue_path, run_queue
 )
@@ -252,8 +253,8 @@ def run():
 # -------------------------------------------------
 
 
-if __name__ == "__main__":
-
+@quick_edit_disabled()
+def main():
     while True:
 
         try:
@@ -273,3 +274,7 @@ if __name__ == "__main__":
             break
 
     print("\nРабота завершена")
+
+
+if __name__ == "__main__":
+    main()
