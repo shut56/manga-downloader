@@ -95,6 +95,12 @@ changes, or editing this file.
   publishing job may create a new tag. All other jobs use read-only permissions.
 - `build-windows.yml` handles branch pushes and manual builds. Both Windows workflows
   run tests and build the executable through `build.ps1`.
+- Local Windows builds publish `dist/Manga_downloader-{VERSION}-{yyyyMMddHHmmss}.exe`.
+  Capture local time once at build start. Publish atomically and fail if the name
+  already exists. Never overwrite a local build or add a collision suffix.
+- With `GITHUB_ACTIONS=true`, both CI and release builds use
+  `dist/Manga_downloader-{VERSION}.exe`. Keep `FileVersion` and `ProductVersion`
+  equal to `VERSION` in all builds.
 
 ## Stable Windows releases
 

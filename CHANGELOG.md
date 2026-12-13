@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Download all available chapters sequentially from a TXT list of manga URLs and retry failed or unfinished titles using a separate file.
 
+### Changed
+
+- Local Windows builds now include the build start date and time in the executable filename to preserve earlier builds. GitHub Actions filenames remain unchanged.
+
 ### Fixed
 
 - Fixed HTTP 403 errors on Seimanga in batch downloads by preserving the chapter Referer without its query parameters. Both modes now restrict cookies and tokens to their intended destinations.
