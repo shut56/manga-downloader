@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -50,10 +52,12 @@ class OutputModeTests(unittest.TestCase):
             )
             driver.return_value.page_source = """<script>rm_h.readerInit(['https://example.org/','',"page.webp"])</script>"""
             http.return_value.request.return_value = (Mock(status=200), b"original webp")
-            main.run()
+            with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                main.run()
             http.return_value.request.assert_called_once()
             if domain in main.GROUP_L:
                 driver.return_value.quit.assert_called_once()
+            return stdout.getvalue(), stderr.getvalue()
 
     def test_images_only(self):
         for domain in main.M_LIB + main.H_LIB + main.GROUP_L:
@@ -66,9 +70,10 @@ class OutputModeTests(unittest.TestCase):
                     archive.write_bytes(b"existing")
                 with patch("utils.build_pdf") as pdf, patch("utils.build_cbz") as cbz, \
                         patch("utils.fix_image") as fix, patch("utils.convert_webp_to_jpg") as convert, \
-                        patch("utils.print") as output:
-                    self.download(domain, "images", root.parent)
+                        patch("utils.print", wraps=print) as output:
+                    stdout, _ = self.download(domain, "images", root.parent)
                     output.assert_called_once_with("Скачивание изображений завершено.")
+                    self.assertEqual(stdout.splitlines().count("Скачивание изображений завершено."), 1)
                     for action in (pdf, cbz, fix, convert):
                         action.assert_not_called()
                 page = root / volume / "2" / "1.webp"
