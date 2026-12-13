@@ -1,76 +1,124 @@
 name: Release Windows EXE
 
 on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-windows-${{ github.ref }}
+  group: release-windows
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.event.created && !github.event.deleted
     runs-on: windows-2022
+    outputs:
+      sha: ${{ steps.validate.outputs.sha }}
+      version: ${{ steps.validate.outputs.version }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
+      - name: Require the master branch
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/master ]]; then
+            echo "::error::Select the master branch to publish a release."
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
+          ref: refs/heads/master
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10.6'
           architecture: x64
-      - name: Validate tag, master history and changelog
+      - name: Record origin/master and validate stable Windows version
         id: validate
         shell: python
         run: |
           import os
           import re
           import subprocess
-          from datetime import date
           from pathlib import Path
-
-          tag = os.environ["GITHUB_REF_NAME"]
-          version = Path("VERSION").read_text(encoding="ascii").strip()
-          if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version) or tag != f"v{version}":
-              raise SystemExit(f"Invalid VERSION or tag mismatch: {version!r}, {tag!r}")
 
           def commit(ref):
               return subprocess.check_output(["git", "rev-parse", "--verify", ref + "^{commit}"], text=True).strip()
 
-          if not commit("HEAD") == os.environ["GITHUB_SHA"] == commit(f"refs/tags/{tag}"):
-              raise SystemExit("Checked-out commit differs from the pushed tag")
-          if subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/master"]).returncode:
-              raise SystemExit("Cannot verify tagged commit in origin/master history")
+          sha = commit("HEAD")
+          if sha != commit("refs/remotes/origin/master"):
+              raise SystemExit("Checkout does not match origin/master")
+          version = Path("VERSION").read_text(encoding="ascii").strip()
+          number = r"(?:0|[1-9][0-9]{0,4})"
+          if not re.fullmatch(rf"{number}\.{number}\.{number}", version) or max(map(int, version.split("."))) > 65535:
+              raise SystemExit("Expected stable MAJOR.MINOR.PATCH with components up to 65535")
+          print(f"Building v{version} from {sha}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"sha={sha}", file=output)
+              print(f"version={version}", file=output)
 
+      - name: Check for an existing tag or published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.validate.outputs.version }}
+        run: &check_available |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          refs=$(gh api "$repo/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")
+          if [[ -n "$refs" ]]; then
+            echo "::error::Tag $TAG already exists"
+            exit 1
+          fi
+          releases=$(gh api --paginate "$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id")
+          if [[ -n "$releases" ]]; then
+            echo "::error::A release or draft already exists for $TAG"
+            exit 1
+          fi
+
+      - name: Extract dated changelog notes
+        shell: python
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+        run: |
+          import os
+          import re
+          from datetime import date
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
           text = Path("CHANGELOG.md").read_text(encoding="utf-8")
           headings = list(re.finditer(rf"^## \[{re.escape(version)}\].*$", text, re.M))
           if len(headings) != 1:
               raise SystemExit(f"Expected exactly one CHANGELOG.md section for {version}")
           heading = headings[0]
-          try:
-              date.fromisoformat(heading.group().removeprefix(f"## [{version}] - "))
-          except ValueError:
-              raise SystemExit(f"Invalid CHANGELOG.md heading or date: {heading.group()}")
+          prefix = f"## [{version}] - "
+          if not heading.group().startswith(prefix):
+              raise SystemExit(f"Expected {prefix}YYYY-MM-DD")
+          date.fromisoformat(heading.group()[len(prefix):])
           notes = re.split(r"^(?:##?\s|\[[^\n]+\]:)", text[heading.end():], maxsplit=1, flags=re.M)[0].strip()
           if not re.search(r"^- \S", notes, re.M):
               raise SystemExit(f"No changelog entries for {version}")
           Path("release-notes.md").write_text(notes + "\n", encoding="utf-8", newline="\n")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              print(f"version={version}", file=output)
+
       - name: Run regression tests and build the executable
         shell: pwsh
         run: ./build.ps1
+      - name: Generate SHA-256 checksum
+        shell: bash
+        working-directory: dist
+        env:
+          EXE: Manga_downloader-${{ steps.validate.outputs.version }}.exe
+        run: |
+          test -s "$EXE"
+          sha256sum --binary "$EXE" > "$EXE.sha256"
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
-          name: windows-release
+          name: windows-release-${{ github.run_attempt }}
           path: |
             dist/Manga_downloader-${{ steps.validate.outputs.version }}.exe
+            dist/Manga_downloader-${{ steps.validate.outputs.version }}.exe.sha256
             release-notes.md
           if-no-files-found: error
 
@@ -79,34 +127,68 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: v${{ needs.build.outputs.version }}
+      SHA: ${{ needs.build.outputs.sha }}
+      EXE: Manga_downloader-${{ needs.build.outputs.version }}.exe
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: windows-release
-      - name: Verify release inputs and publish
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+      - name: Verify release files and checksum
+        shell: bash
+        run: |
+          test -s release-notes.md
+          cd dist
+          test -s "$EXE"
+          sha256sum --binary "$EXE" | cmp - "$EXE.sha256"
+
+      - name: Recheck tag and releases including drafts
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+        run: *check_available
+      - name: Create annotated tag on the tested commit
+        id: tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          exe="Manga_downloader-${tag#v}.exe"
-          if [[ ! -s "dist/$exe" || ! -s release-notes.md ]]; then
-            echo "::error::Missing executable or release notes"
+          api="repos/$GH_REPO/git"
+          object=$(gh api "$api/tags" -f tag="$TAG" -f message="Release $TAG" \
+            -f type=commit -f object="$SHA" --jq '.sha')
+          if [[ ! "$object" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::GitHub returned no valid annotated tag object SHA for $TAG"
             exit 1
           fi
-          (cd dist && sha256sum --binary "$exe" > "$exe.sha256")
+          gh api "$api/refs" -f ref="refs/tags/$TAG" -f sha="$object"
 
-          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
-          if grep -Fxq "$tag" <<< "$releases"; then
-            echo "::error::A release or draft already exists for $tag"
-            exit 1
-          fi
-          sha=$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq '.sha')
-          if [[ "$sha" != "$GITHUB_SHA" ]]; then
-            echo "::error::Tag no longer points to the built commit"
-            exit 1
-          fi
-          gh release create "$tag" --verify-tag --title "$tag" --notes-file release-notes.md \
-            --prerelease=false "dist/$exe" "dist/$exe.sha256"
+      - name: Publish stable release and both assets
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md \
+            --prerelease=false "dist/$EXE" "dist/$EXE.sha256"
+
+      - name: Report manual recovery steps
+        if: failure() && (steps.tag.outcome == 'failure' || steps.release.outcome == 'failure')
+        shell: bash
+        run: |
+          echo "::error::Failed step: ${{ steps.tag.outcome == 'failure' && 'create tag' || 'publish release' }}. See its CLI error and the run summary."
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### Manual recovery for $TAG
+          1. Check whether $TAG exists and resolves to $SHA. If missing or different,
+             stop and investigate. Never move or delete a tag.
+          2. Download artifact ${{ needs.build.outputs.artifact }} from this run. Verify the EXE
+             with sha256sum -c $EXE.sha256 from dist and compare the notes with CHANGELOG.md at $SHA.
+          3. Check published releases and drafts. If already published, verify both assets and stop.
+             For a matching draft, verify existing assets and add only missing files.
+             If no release exists, create a draft for the verified existing tag.
+          4. Stop on any mismatch. Otherwise publish as stable with release-notes.md,
+             $EXE and $EXE.sha256. Never overwrite assets or rerun to replace a tag.
+          EOF

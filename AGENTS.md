@@ -90,23 +90,30 @@ changes, or editing this file.
 - Follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   `VERSION` is the sole source of the application version. Change it only at the
   user's explicit direction.
-- Builds and GitHub Actions must leave `VERSION`, tracked files, branches, and tags
-  unchanged. Use read-only repository permissions for all jobs except the release
-  publishing job described below.
+- Builds and GitHub Actions must leave tracked files (including `VERSION` and
+  `CHANGELOG.md`), commits, branches, and existing tags unchanged. Only the release
+  publishing job may create a new tag. All other jobs use read-only permissions.
 - `build-windows.yml` handles branch pushes and manual builds. Both Windows workflows
   run tests and build the executable through `build.ps1`.
 
 ## Stable Windows releases
 
-- Before requesting approval to push a new `vMAJOR.MINOR.PATCH` tag, verify that
-  the target commit is in the history of `master`, `VERSION` matches the tag, and
-  `CHANGELOG.md` has one dated section with release notes for that version.
-- Pushing the tag triggers `release-windows.yml` and authorizes automatic publication.
-  Obtain explicit approval for both the tag push and the resulting release.
-- Only the `publish` job may use `contents: write`. It uses the built-in GitHub token
-  to publish the tested executable and its SHA-256 checksum as a stable GitHub Release
-  for the existing tag. Never overwrite releases or assets. If a draft remains after
-  a failed upload, report it for manual review.
+- Prepare a stable `MAJOR.MINOR.PATCH` in `VERSION` and one dated section with
+  release notes in `CHANGELOG.md` on `master`. Never increment the version automatically.
+- Obtain explicit user approval for tag creation and publication before dispatching
+  **Release Windows EXE** (`release-windows.yml`) from GitHub Actions on `master`.
+  This single manual run takes no inputs and performs both operations. Tag pushes
+  do not trigger releases. Serialize all runs in the same concurrency group.
+- Reject any ref except `refs/heads/master`. Record the SHA checked out from the
+  latest `origin/master`, derive `vMAJOR.MINOR.PATCH` from `VERSION`, and check for
+  an existing tag or release before building. Fail on API errors. Validate the
+  notes and retain them with the tested EXE and SHA-256 checksum as a run artifact.
+- Only `publish` may use `contents: write`. Verify the artifact and repeat the
+  checks with the built-in `GITHUB_TOKEN`, including drafts. Create a new annotated
+  tag at the exact built SHA and publish the stable release with both assets and notes.
+- On failure, report the exact error and inspect the remote tag, release and drafts.
+  Follow the run summary for manual recovery using the saved artifact only after
+  verifying the tag's commit. Never replace tags, releases or assets.
 
 ## Changelog
 
