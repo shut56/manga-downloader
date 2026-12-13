@@ -88,8 +88,10 @@ class ChapterSelection:
         self.cursor = self.starts[group]
 
     def toggle(self, key):
-        if len(key) < 3:  # Заголовок без флажка.
+        if len(key) == 1:  # Заголовок манги.
             return
+        if len(key) == 2:  # Заголовок тома действует как «Выбрать все главы».
+            key = (*key, None)
         leaves = self.children.get(key, {key})
         if key in self.checked:
             self.checked.difference_update(leaves)

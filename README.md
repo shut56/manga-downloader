@@ -56,7 +56,7 @@ https://1.seimanga.me/7_semian
 | ↑ и ↓ | Перейти к соседнему видимому флажку или заголовку |
 | → | Раскрыть мангу или том (`[-]`) |
 | ← | Свернуть текущую группу и перейти к её заголовку. На свёрнутом томе — перейти к заголовку манги |
-| Пробел | Установить или снять флажок |
+| Пробел | Переключить флажок. На заголовке тома — выбрать все его главы или снять выбор, если уже выбраны все. Том остаётся раскрытым или свёрнутым |
 | Enter | Подтвердить выбор для всей очереди |
 
 Чтобы отметить отдельную главу, раскройте мангу, перейдите к нужному тому и раскройте его. Можно держать открытыми несколько манг и томов одновременно. При сворачивании манги программа запоминает, какие тома были раскрыты. Выбор сохраняется на обоих уровнях. Enter подтверждает и видимые, и скрытые отметки.
@@ -100,11 +100,3 @@ python -m venv .venv
 Локальный файл получает имя `dist/Manga_downloader-{VERSION}-{yyyyMMddHHmmss}.exe` по времени начала сборки. Существующий одноимённый файл не перезаписывается. В GitHub Actions используется `dist/Manga_downloader-{VERSION}.exe`. Версия берётся из файла `VERSION`.
 
 По ошибкам пишите в дискуссии, прикрепляйте ссылку манги, которую пытаетесь скачать.
-
-<a href="https://www.star-history.com/?repos=GithubPapito%2FManga_downloader&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=GithubPapito/Manga_downloader&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=GithubPapito/Manga_downloader&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=GithubPapito/Manga_downloader&type=date&legend=top-left" />
- </picture>
-</a>

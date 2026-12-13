@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Download manga sequentially from a TXT list of URLs and retry failed or unfinished titles using a separate file.
-- Select chapters before a batch starts. Titles and volumes start collapsed, expand independently, and show selected and total chapter counts. Select all chapters from a collapsed title or within an expanded volume. Collapsing a title preserves selections and remembers which volumes were open. Batch archives include only selected chapters, and skipped titles stay out of retry files.
+- Select chapters before a batch starts. Titles and volumes start collapsed, expand independently, and show selected and total chapter counts. Select all chapters from a collapsed title or press Space on any volume header to select or clear its chapters without changing its expansion state. Collapsing a title preserves selections and remembers which volumes were open. Batch archives include only selected chapters, and skipped titles stay out of retry files.
 
 ### Changed
 

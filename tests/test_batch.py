@@ -147,6 +147,8 @@ class SelectionTests(unittest.TestCase):
         tree.move(1)
         tree.move(1)
         tree.toggle(tree.current)
+        self.assertIn((LIB, "1", None), tree.checked)
+        tree.toggle(tree.current)
         self.assertFalse(tree.checked)
         self.assertEqual(control.line(tree.cursor)[-1][1].strip(), "[+] (0/2) Том 1")
         tree.move(1)
@@ -172,6 +174,45 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn((LIB, None, None), tree.checked)
         self.assertIn("(2/3)", control.line(0)[-1][1])
         self.assertEqual(tree.result(), {LIB: {("1", "1"), ("1", "2")}, OTHER: set()})
+
+    def test_volume_header_toggles_all_without_moving_or_changing_expansion(self):
+        for expanded in (False, True):
+            for initial in (0, 1, 2):
+                with self.subTest(expanded=expanded, initial=initial):
+                    tree = batch_selection.ChapterSelection(self.items, 2)
+                    tree.toggle((OTHER, "1", "1"))
+                    tree.toggle((LIB, "2", "1"))
+                    for chapter in ("1", "2")[:initial]:
+                        tree.toggle((LIB, "1", chapter))
+                    tree.expand()
+                    tree.move(1)
+                    tree.move(1)
+                    if expanded:
+                        tree.expand()
+                    cursor, groups = tree.cursor, tree.expanded.copy()
+                    tree.toggle(tree.current)
+
+                    selected = initial < 2
+                    self.assertEqual(tree.cursor, cursor)
+                    self.assertEqual(tree.current, (LIB, "1"))
+                    self.assertEqual(tree.expanded, groups)
+                    self.assertEqual((LIB, "1", None) in tree.checked, selected)
+                    self.assertEqual((LIB, None, None) in tree.checked, selected)
+                    self.assertEqual(tree.result(), {
+                        LIB: self.all_chapters if selected else {("2", "1")},
+                        OTHER: {("1", "1")},
+                    })
+                    control = batch_selection.ChapterControl(tree)
+                    self.assertIn("(2/2)" if selected else "(0/2)", control.line(cursor)[-1][1])
+                    self.assertIn("(3/3)" if selected else "(1/3)", control.line(0)[-1][1])
+
+    def test_space_on_volume_header_and_select_all_share_state(self):
+        down, right = "\x1b[B", "\x1b[C"
+        header = right + down * 2
+        self.assertEqual(self.interact(header + " \r"),
+                         {LIB: {("1", "1"), ("1", "2")}, OTHER: set()})
+        self.assertEqual(self.interact(header + right + " " + down + " \r"),
+                         {LIB: set(), OTHER: set()})
 
     def test_reopening_manga_restores_expanded_volumes_and_selection(self):
         tree = self.tree
@@ -243,7 +284,7 @@ class SelectionTests(unittest.TestCase):
             self.assertIn(f"[{item.index}/2] {item.title}", labels[pos])
             self.assertEqual(labels[pos + 1:pos + 3], [url, "Выбрать все"])
         down, right, left = "\x1b[B", "\x1b[C", "\x1b[D"
-        self.assertEqual(self.interact(" " + down * 2 + right + down * 2 + right + down * 2 + " " + left + " \r"),
+        self.assertEqual(self.interact(" " + down * 2 + right + down * 2 + right + down * 2 + " " + left * 2 + " \r"),
                          {LIB: set(), OTHER: {("1", "1")}})
         self.assertEqual(self.interact("ai" + right + down * 2 + right + down + " \r"),
                          {LIB: {("1", "1"), ("1", "2")}, OTHER: set()})
