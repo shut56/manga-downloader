@@ -1,0 +1,112 @@
+name: Release Windows EXE
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event.created && !github.event.deleted
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10.6'
+          architecture: x64
+      - name: Validate tag, master history and changelog
+        id: validate
+        shell: python
+        run: |
+          import os
+          import re
+          import subprocess
+          from datetime import date
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = Path("VERSION").read_text(encoding="ascii").strip()
+          if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version) or tag != f"v{version}":
+              raise SystemExit(f"Invalid VERSION or tag mismatch: {version!r}, {tag!r}")
+
+          def commit(ref):
+              return subprocess.check_output(["git", "rev-parse", "--verify", ref + "^{commit}"], text=True).strip()
+
+          if not commit("HEAD") == os.environ["GITHUB_SHA"] == commit(f"refs/tags/{tag}"):
+              raise SystemExit("Checked-out commit differs from the pushed tag")
+          if subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/master"]).returncode:
+              raise SystemExit("Cannot verify tagged commit in origin/master history")
+
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          headings = list(re.finditer(rf"^## \[{re.escape(version)}\].*$", text, re.M))
+          if len(headings) != 1:
+              raise SystemExit(f"Expected exactly one CHANGELOG.md section for {version}")
+          heading = headings[0]
+          try:
+              date.fromisoformat(heading.group().removeprefix(f"## [{version}] - "))
+          except ValueError:
+              raise SystemExit(f"Invalid CHANGELOG.md heading or date: {heading.group()}")
+          notes = re.split(r"^(?:##?\s|\[[^\n]+\]:)", text[heading.end():], maxsplit=1, flags=re.M)[0].strip()
+          if not re.search(r"^- \S", notes, re.M):
+              raise SystemExit(f"No changelog entries for {version}")
+          Path("release-notes.md").write_text(notes + "\n", encoding="utf-8", newline="\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={version}", file=output)
+      - name: Run regression tests and build the executable
+        shell: pwsh
+        run: ./build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            dist/Manga_downloader-${{ steps.validate.outputs.version }}.exe
+            release-notes.md
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+      - name: Verify release inputs and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          exe="Manga_downloader-${tag#v}.exe"
+          if [[ ! -s "dist/$exe" || ! -s release-notes.md ]]; then
+            echo "::error::Missing executable or release notes"
+            exit 1
+          fi
+          (cd dist && sha256sum --binary "$exe" > "$exe.sha256")
+
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<< "$releases"; then
+            echo "::error::A release or draft already exists for $tag"
+            exit 1
+          fi
+          sha=$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq '.sha')
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag no longer points to the built commit"
+            exit 1
+          fi
+          gh release create "$tag" --verify-tag --title "$tag" --notes-file release-notes.md \
+            --prerelease=false "dist/$exe" "dist/$exe.sha256"
