@@ -22,8 +22,10 @@ metadata = VSVersionInfo(
     ],
 )
 
+source = Path(SPECPATH, "src")
 analysis = Analysis(
-    ["main.py"],
+    [str(source / "manga_downloader" / "__main__.py")],
+    pathex=[str(source)],
     # Selenium loads webdriver.Chrome through module-level __getattr__.
     hiddenimports=["selenium.webdriver.chrome.webdriver"],
     # Only the standalone img2pdf GUI needs Tk.

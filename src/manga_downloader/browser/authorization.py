@@ -1,5 +1,5 @@
 import time
-from browser_lifecycle import BrowserLifecycle
+from manga_downloader.browser.lifecycle import BrowserLifecycle
 import json
 from selenium.webdriver.chrome.options import Options
 

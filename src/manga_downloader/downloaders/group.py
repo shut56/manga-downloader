@@ -8,10 +8,10 @@ from tqdm import tqdm
 import requests
 import httplib2
 from bs4 import BeautifulSoup
-from utils import convert_output_file, check_status, sanitize_filename, request_image
-from browser_lifecycle import BrowserLifecycle
+from manga_downloader.utils import convert_output_file, check_status, sanitize_filename, request_image
+from manga_downloader.browser.lifecycle import BrowserLifecycle
 from selenium.webdriver.chrome.options import Options
-from exceptions import BrowserUnavailable, ChapterFetchError, DownloadError, MangaNotFoundError
+from manga_downloader.exceptions import BrowserUnavailable, ChapterFetchError, DownloadError, MangaNotFoundError
 
 class MangaDownGroup:
     def __init__(self, url, dom, sel, auto_start=True, *, batch=None):

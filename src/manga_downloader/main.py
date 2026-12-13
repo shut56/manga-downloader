@@ -1,12 +1,12 @@
 import re
 import os
 import questionary
-from mangadown_mlib import MangaDown_MLib
-from mangadown_group import MangaDownGroup
-from exceptions import MangaDownloaderError
+from manga_downloader.downloaders.mangalib import MangaDown_MLib
+from manga_downloader.downloaders.group import MangaDownGroup
+from manga_downloader.exceptions import MangaDownloaderError
 from questionary import Style
-from console_mode import quick_edit_disabled
-from batch_downloader import (
+from manga_downloader.platforms.console_mode import quick_edit_disabled
+from manga_downloader.batch.downloader import (
     M_LIB, H_LIB, GROUP_L, IMG_URLS, SERVICES, service, queue_path, run_queue
 )
 
@@ -274,7 +274,3 @@ def main():
             break
 
     print("\nРабота завершена")
-
-
-if __name__ == "__main__":
-    main()

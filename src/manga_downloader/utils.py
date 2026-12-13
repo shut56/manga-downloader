@@ -10,7 +10,7 @@ import re
 import zipfile
 from PIL import Image
 import tempfile
-from exceptions import DownloadError
+from manga_downloader.exceptions import DownloadError
 
 def request_image(http, url, headers_for):
     """Пересчитываем права для каждого перехода с Cookie или Authorization."""

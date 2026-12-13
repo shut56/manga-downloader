@@ -7,9 +7,9 @@ from selenium import webdriver
 from selenium.common.exceptions import SessionNotCreatedException, WebDriverException
 from selenium.webdriver.chrome.service import Service
 
-import windows_jobs as win
-from browser_recovery import recover
-from exceptions import BrowserUnavailable
+from manga_downloader.browser import windows_jobs as win
+from manga_downloader.browser.recovery import recover
+from manga_downloader.exceptions import BrowserUnavailable
 
 
 class JobService(Service):

@@ -5,8 +5,8 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import main
-import utils
+from manga_downloader import main
+from manga_downloader import utils
 
 
 class OutputModeTests(unittest.TestCase):
@@ -68,9 +68,9 @@ class OutputModeTests(unittest.TestCase):
                 archives = [root / f"{volume}.{ext}" for ext in ("pdf", "cbz")]
                 for archive in archives:
                     archive.write_bytes(b"existing")
-                with patch("utils.build_pdf") as pdf, patch("utils.build_cbz") as cbz, \
-                        patch("utils.fix_image") as fix, patch("utils.convert_webp_to_jpg") as convert, \
-                        patch("utils.print", wraps=print) as output:
+                with patch("manga_downloader.utils.build_pdf") as pdf, patch("manga_downloader.utils.build_cbz") as cbz, \
+                        patch("manga_downloader.utils.fix_image") as fix, patch("manga_downloader.utils.convert_webp_to_jpg") as convert, \
+                        patch("manga_downloader.utils.print", wraps=print) as output:
                     stdout, _ = self.download(domain, "images", root.parent)
                     output.assert_called_once_with("Скачивание изображений завершено.")
                     self.assertEqual(stdout.splitlines().count("Скачивание изображений завершено."), 1)
@@ -86,7 +86,7 @@ class OutputModeTests(unittest.TestCase):
         for domain in (main.M_LIB[0], main.GROUP_L[0]):
             for fmt in ("pdf", "cbz"):
                 with self.subTest(domain=domain, fmt=fmt), tempfile.TemporaryDirectory() as tmp, \
-                        patch("utils.build_pdf") as pdf, patch("utils.build_cbz") as cbz:
+                        patch("manga_downloader.utils.build_pdf") as pdf, patch("manga_downloader.utils.build_cbz") as cbz:
                     self.download(domain, fmt, Path(tmp))
                     self.assertEqual(pdf.call_count, int(fmt == "pdf"))
                     self.assertEqual(cbz.call_count, int(fmt == "cbz"))

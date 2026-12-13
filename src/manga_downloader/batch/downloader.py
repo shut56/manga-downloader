@@ -5,11 +5,11 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from batch_selection import select_batch
-from exceptions import BrowserUnavailable, DownloadError
-from utils import sanitize_filename
-from mangadown_group import MangaDownGroup
-from mangadown_mlib import MangaDown_MLib
+from manga_downloader.batch.selection import select_batch
+from manga_downloader.exceptions import BrowserUnavailable, DownloadError
+from manga_downloader.utils import sanitize_filename
+from manga_downloader.downloaders.group import MangaDownGroup
+from manga_downloader.downloaders.mangalib import MangaDown_MLib
 
 M_LIB = ["mangalib.me", "mangalib.org"]
 H_LIB = ["hentailib.me"]
@@ -162,9 +162,16 @@ def describe(error, tokens):
 def queue_candidates(path):
     if path.is_absolute():
         return [path]
-    program = sys.executable if getattr(sys, "frozen", False) else __file__
     local = Path.cwd() / path
-    fallback = Path(program).absolute().parent / path
+    if getattr(sys, "frozen", False):
+        folder = Path(sys.executable).absolute().parent
+    else:
+        # Source runs used to look beside main.py in the repository root.
+        source = Path(__file__).absolute().parents[2]
+        if source.name != "src":
+            return [local]
+        folder = source.parent
+    fallback = folder / path
     return [local] if local == fallback else [local, fallback]
 
 

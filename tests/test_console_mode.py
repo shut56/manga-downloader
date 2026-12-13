@@ -9,8 +9,8 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-import console_mode
-import main
+from manga_downloader.platforms import console_mode
+from manga_downloader import main
 
 
 class ConsoleModeTests(unittest.TestCase):

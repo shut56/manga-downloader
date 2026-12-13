@@ -13,11 +13,11 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 import httplib2
-import batch_selection
-import utils
-import main
-import batch_downloader as batch
-from exceptions import BrowserUnavailable
+from manga_downloader.batch import selection as batch_selection
+from manga_downloader import utils
+from manga_downloader import main
+from manga_downloader.batch import downloader as batch
+from manga_downloader.exceptions import BrowserUnavailable
 
 
 LIB = "https://mangalib.me/ru/manga/a?lang=ru&x=1"
@@ -205,7 +205,7 @@ class QueueTests(unittest.TestCase):
             with (self.subTest(frozen=frozen), patch.object(Path, "cwd", return_value=work),
                   patch.object(batch.sys, "frozen", frozen, create=True),
                   patch.object(batch.sys, "executable", str(self.root / "EXE/app.exe")),
-                  patch.object(batch, "__file__", str(self.root / "Python/batch_downloader.py")),
+                  patch.object(batch, "__file__", str(self.root / "Python/src/manga_downloader/batch/downloader.py")),
                   patch.object(batch.Operation, "prepare", autospec=True, side_effect=self.stub_metadata) as prepare,
                   patch.object(batch.Operation, "download") as download):
                 path = batch.queue_path(f'"{name}"')
@@ -528,7 +528,7 @@ class QueueTests(unittest.TestCase):
 
         self.fmt.return_value = "pdf"
         self.select.side_effect = lambda *_: {GROUP: {("1", "1")}}
-        with patch("utils.build_pdf") as pdf:
+        with patch("manga_downloader.utils.build_pdf") as pdf:
             self.queue(GROUP)
             pdf.assert_called_once_with([str(self.root / "B/1/1/1.jpg")], str(self.root / "B"), "1")
 
@@ -576,8 +576,8 @@ class QueueTests(unittest.TestCase):
                 archive = self.root / title / f"{volume}.{ext}"
                 archive.write_bytes(b"old")
                 archives.append(archive)
-        with (patch("utils.build_cbz") as cbz, patch("utils.build_pdf") as pdf,
-              patch("utils.fix_image") as fix, patch("utils.convert_webp_to_jpg") as convert,
+        with (patch("manga_downloader.utils.build_cbz") as cbz, patch("manga_downloader.utils.build_pdf") as pdf,
+              patch("manga_downloader.utils.fix_image") as fix, patch("manga_downloader.utils.convert_webp_to_jpg") as convert,
               patch("tempfile.NamedTemporaryFile") as temp):
             self.queue(LIB, GROUP)
             for action in (cbz, pdf, fix, convert, temp):
@@ -599,7 +599,7 @@ class QueueTests(unittest.TestCase):
 
     def test_archives(self):
         self.mock_downloads()
-        with patch("utils.build_pdf") as pdf, patch("utils.build_cbz") as cbz:
+        with patch("manga_downloader.utils.build_pdf") as pdf, patch("manga_downloader.utils.build_cbz") as cbz:
             self.fmt.return_value = "pdf"
             self.queue(LIB, GROUP)
             self.assertEqual(pdf.call_count, 2)
@@ -613,7 +613,7 @@ class QueueTests(unittest.TestCase):
         self.mock_downloads()
         self.request.return_value = Mock(status=404), b""
         self.fmt.return_value = "cbz"
-        with patch("utils.build_cbz") as build:
+        with patch("manga_downloader.utils.build_cbz") as build:
             self.queue(LIB, GROUP)
             build.assert_not_called()
         self.assertIn("HTTP 404", self.out.getvalue())
@@ -653,7 +653,7 @@ class QueueTests(unittest.TestCase):
             fmt.return_value.ask.return_value = "CBZ"
             chapters.return_value.ask.return_value = ["Том 1 Глава 2"]
             again.return_value.ask.side_effect = [True, False]
-            runpy.run_module("main", run_name="__main__")
+            runpy.run_module("manga_downloader", run_name="__main__")
             prepare.assert_called_once_with(ANY, LIB, "mangalib.me", "cbz")
             download.assert_called_once_with({("1", "2")})
             single.assert_called_once()

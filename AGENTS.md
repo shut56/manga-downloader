@@ -77,7 +77,29 @@ changes, or editing this file.
 - Preserve upstream line endings where consistent with repository attributes. Avoid
   unrelated whitespace changes. Obtain explicit approval for repository-wide normalization.
 
+## Project structure
+
+- Keep application code under `src/manga_downloader/`. Use absolute imports starting
+  with `manga_downloader`, lightweight package initializers and no `sys.path` edits.
+- `__main__.py` delegates to `main.main()` for the console UI and application loop.
+  Shared exceptions and image/archive helpers live in `exceptions.py` and `utils.py`.
+- Put site loaders in `downloaders/`, queue handling and selection in `batch/`,
+  and browser authorization, lifetime and recovery in `browser/`. Keep Windows
+  Job Objects in `browser/windows_jobs.py` and console integration in `platforms/`.
+  Guard Windows API calls so imports remain safe on other platforms.
+- Place new modules with their owning feature and regression tests in `tests/`.
+  Keep user data relative to the working directory. Resolve retry files beside
+  the input TXT and keep the source checkout and frozen EXE fallbacks separate.
+- Do not create standalone documentation files for individual bug fixes, temporary
+  investigation reports, implementation summaries, or manual validation plans unless
+  explicitly requested by the user. Include such information in the final implementation
+  report instead.
+
 ## Testing
+
+- Use `python -m pip install -e .` in a development environment, then run
+  `python -m unittest discover` from the repository root. The Windows build tests
+  the same package directly from `src/` without an editable install.
 
 - Add isolated regression tests for confirmed bugs whenever practical. Prefer `unittest`,
   temporary directories, and mocked network requests. Keep test doubles local to the tests.
@@ -89,7 +111,8 @@ changes, or editing this file.
 
 - Follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   `VERSION` is the sole source of the application version. Change it only at the
-  user's explicit direction.
+  user's explicit direction. Package metadata reads `VERSION` dynamically in
+  `pyproject.toml`. Keep dependency pins in the requirements files.
 - Builds and GitHub Actions must leave tracked files (including `VERSION` and
   `CHANGELOG.md`), commits, branches, and existing tags unchanged. Only the release
   publishing job may create a new tag. All other jobs use read-only permissions.

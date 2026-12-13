@@ -8,8 +8,8 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import windows_jobs as win
-from exceptions import BrowserUnavailable
+from manga_downloader.browser import windows_jobs as win
+from manga_downloader.exceptions import BrowserUnavailable
 
 
 # Never put command lines into logs, temporary files or error messages.

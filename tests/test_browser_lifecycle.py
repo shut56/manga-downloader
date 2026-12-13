@@ -9,11 +9,11 @@ from unittest.mock import Mock, call, patch
 from selenium.common.exceptions import SessionNotCreatedException, WebDriverException
 from selenium.webdriver.chrome.options import Options
 
-import browser_lifecycle as life
-import browser_recovery as recovery
-import windows_jobs as win
-from exceptions import BrowserUnavailable
-from mangadown_group import MangaDownGroup
+from manga_downloader.browser import lifecycle as life
+from manga_downloader.browser import recovery as recovery
+from manga_downloader.browser import windows_jobs as win
+from manga_downloader.exceptions import BrowserUnavailable
+from manga_downloader.downloaders.group import MangaDownGroup
 
 
 class IsolatedTest(unittest.TestCase):
@@ -293,7 +293,7 @@ class BrowserTests(IsolatedTest):
               patch.object(MangaDownGroup, "create_path"),
               patch.object(MangaDownGroup, "refresh_http_client"),
               patch.object(MangaDownGroup, "download") as download,
-              patch("mangadown_group.convert_output_file")):
+              patch("manga_downloader.downloaders.group.convert_output_file")):
             loader = MangaDownGroup("https://web.usagi.one/a", "web.usagi.one", "images", auto_start=False)
             loader.links = ["/a/1/2"]
             loader.start()

@@ -34,14 +34,18 @@ try {
         Invoke-BuildPython -I -c $checkPython
         Invoke-BuildPython -I -m venv $venv
     }
-    $python = "$venv\Scripts\python.exe"
+    $python = Join-Path $PSScriptRoot "$venv\Scripts\python.exe"
     Invoke-BuildPython -I -c $checkPython
     Invoke-BuildPython -I -m pip install --disable-pip-version-check --only-binary=:all: -r requirements-build.txt
     Invoke-BuildPython -I -m pip check
 
-    Invoke-BuildPython -E -s -m unittest discover
-    if ((Test-Path tests -PathType Container) -and !(Test-Path tests\__init__.py)) {
-        Invoke-BuildPython -E -s -m unittest discover -s tests
+    # Test the source tree used by the spec without installing the project.
+    Push-Location src
+    try {
+        Invoke-BuildPython -E -s -m unittest discover -s ..\tests -t ..
+    }
+    finally {
+        Pop-Location
     }
 
     Invoke-BuildPython -I -m PyInstaller --clean --noconfirm --distpath build\output Manga_downloader.spec

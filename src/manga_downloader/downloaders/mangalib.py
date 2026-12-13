@@ -7,8 +7,8 @@ import time
 import random
 from tqdm import tqdm
 import httplib2
-from utils import convert_output_file, sanitize_filename, request_image
-from exceptions import ChapterFetchError, MangaNotFoundError
+from manga_downloader.utils import convert_output_file, sanitize_filename, request_image
+from manga_downloader.exceptions import ChapterFetchError, MangaNotFoundError
 
 class MangaDown_MLib:
     def __init__(self, url, dom, img_url, sel, base_url, Site_Id, auto_start=True, *, batch=None):

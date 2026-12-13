@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Moved the Python application to a `src` layout. After an editable install, run it with `python -m manga_downloader`.
 - Local Windows builds now include the build start date and time in the executable filename to preserve earlier builds. GitHub Actions filenames remain unchanged.
 
 ### Fixed

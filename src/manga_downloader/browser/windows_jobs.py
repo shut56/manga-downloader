@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from ctypes import wintypes as w
 
-from exceptions import BrowserUnavailable
+from manga_downloader.exceptions import BrowserUnavailable
 
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
