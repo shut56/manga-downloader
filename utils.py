@@ -1,5 +1,7 @@
 import os
 import json
+import math
+from decimal import Decimal, InvalidOperation
 import img2pdf
 from tqdm import tqdm
 import re
@@ -57,22 +59,54 @@ def convert_output_file(my_cwd, manga_name, format):
     print(f'Создание {format}')
     path = os.path.join(my_cwd, manga_name)
 
-    for n in tqdm(os.listdir(path), desc=f'Прогресс создания {format}'):
+    # MangaLib also keeps extensions from page URLs. Pillow registers non-images too.
+    image_extensions = {
+        ".jpg", ".jpeg", ".png", ".svg", ".gif", ".webp",
+        ".bmp", ".tif", ".tiff", ".avif",
+    }
+    image_extensions.update(
+        ext for ext, codec in Image.registered_extensions().items()
+        if Image.MIME.get(codec, "").startswith("image/")
+    )
+    volumes = sorted(
+        name for name in os.listdir(path) if os.path.isdir(os.path.join(path, name))
+    )
+    for n in tqdm(volumes, desc=f'Прогресс создания {format}'):
         vol_path = os.path.join(path, n)
+        chapters = []
+        for name in sorted(os.listdir(vol_path)):
+            if not os.path.isdir(os.path.join(vol_path, name)):
+                continue
+            # Keep the original float syntax check, but sort without rounding.
+            try:
+                number = Decimal(name) if math.isfinite(float(name)) else None
+            except (ValueError, InvalidOperation):
+                number = None
+            if number is None:
+                print(f"Пропуск главы с неизвестным номером: {os.path.join(vol_path, name)}")
+                continue
+            chapters.append((number, name))
 
         image_files = []
-
-        for v in sorted(os.listdir(vol_path), key=lambda x: float(x)):
+        for _, v in sorted(chapters):
             img_path = os.path.join(vol_path, v)
-            files = os.listdir(img_path)
+            pages = []
+            for img in os.listdir(img_path):
+                page_path = os.path.join(img_path, img)
+                stem, ext = os.path.splitext(img)
+                if ext.lower() not in image_extensions:
+                    continue
+                if not os.path.isfile(page_path):
+                    continue
+                match = re.search(r'\d+', stem)
+                if not match:
+                    print(f"Пропуск изображения без номера страницы: {page_path}")
+                    continue
+                pages.append((int(match.group()), page_path))
+            image_files.extend(page for _, page in sorted(pages))
 
-            image_files.extend([
-                os.path.join(img_path, img)
-                for img in sorted(
-                    files,
-                    key=lambda p: float(re.search(r'(\d+)', p).group())
-                )
-            ])
+        if not image_files:
+            continue
 
         if format == "cbz":
             build_cbz(image_files, path, n)

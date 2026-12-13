@@ -1,147 +1,118 @@
-# Manga Downloader — Development Guidelines
+# Manga Downloader development guidelines
 
-## 1. Project philosophy
+## Project priorities
 
-- Preserve the original Manga Downloader project and its functionality.
-- Prioritize reliability, correctness, data integrity, and upstream compatibility.
-- Prefer simple, maintainable solutions over unnecessary architectural complexity.
-- Do not introduce changes without a concrete technical justification.
+Preserve the original application's functionality and public interfaces. Reliability,
+correctness, data integrity, and upstream compatibility take priority over speed.
+Prefer simple, maintainable solutions backed by a concrete technical need.
 
-## 2. Upstream compatibility
+## Branches and Git permissions
 
-- Keep `master` synchronized with the original upstream repository.
-- Never commit custom functionality directly to `master`.
-- Minimize modifications to original source files.
-- Keep upstream bug fixes independent of custom functionality.
-- Ensure upstream bug fixes remain suitable for submission as pull requests.
-- Preserve existing public interfaces and behavior unless a confirmed bug requires otherwise.
-- Do not introduce breaking changes without explicit approval.
+- `master` is the stable branch of this fork. It contains accepted fixes and fork features.
+- `upstream/master` refers to the original author's branch.
+- Use `bugfix/*` for bug fixes and `feature/*` for new functionality. Develop changes on
+  these branches and integrate them into `master` after review.
+- Keep fixes intended for upstream independent of fork-specific changes. Exclude fork
+  configuration, development instructions, and custom features from upstream pull requests.
+- The immutable tag `v0.8.0` marks the original upstream baseline. Never move, overwrite,
+  or delete an existing tag.
+- Obtain explicit user permission before creating, deleting, or switching branches,
+  committing, pushing, merging, rebasing, creating tags or releases, publishing changes,
+  or performing destructive Git operations.
+- Preserve user modifications. Never revert unrelated changes.
 
-## 3. Bug fixes
+## Task workflow
 
-- Analyze the existing implementation before making changes.
-- Verify that the reported problem actually exists.
-- Distinguish confirmed bugs from potential issues and subjective preferences.
-- Fix the root cause rather than masking symptoms.
-- Make the smallest reasonable change necessary to resolve the problem.
-- Do not perform unrelated refactoring or formatting.
-- Do not fix unrelated issues without explicit approval.
-- Report newly discovered issues separately.
-- Add regression tests for confirmed bugs whenever technically possible.
+For analysis-only tasks, leave project files unchanged. For implementation tasks:
 
-## 4. Custom functionality
+1. Inspect the current branch, working tree, and relevant implementation.
+2. Verify reported bugs. Distinguish confirmed defects from potential issues and preferences.
+3. Identify the smallest change that addresses the root cause. Explain any necessary
+   scope expansion and obtain approval before proceeding.
+4. Implement only the requested changes. Avoid unrelated fixes, refactoring, formatting,
+   speculative features, and future roadmap work.
+5. Update the changelog for notable changes and add or update relevant tests.
+6. Run validation and regression tests. Review the final diff for unintended changes.
+7. Report the results and list newly discovered issues separately.
 
-- Implement custom functionality in separate modules whenever possible.
-- Prefer composition and inheritance over monkey patching.
-- Use existing upstream components instead of duplicating their implementation.
-- Use a separate entry point for the extended application when needed.
-- Modify upstream source files for custom functionality only when no practical alternative exists and explicit approval has been obtained.
-- Keep the original application independently functional.
-- Do not implement GUI functionality until the core download, cache, and archive mechanisms are stable.
+Obtain explicit user approval before changing the architecture, introducing breaking
+changes, or editing this file.
 
-## 5. Data integrity
+## Upstream compatibility and fork features
 
-- Never silently delete downloaded images, existing archives, or cached data.
-- Never invalidate the entire cache automatically.
-- Preserve valid existing files whenever possible.
-- Reuse valid cached images when appropriate.
-- Preserve original image quality unless conversion is explicitly required.
-- Do not silently create incomplete or corrupted archives.
-- Prefer atomic file writes and safe replacement of existing files.
-- Ensure failed operations do not destroy previously valid results.
+- Minimize edits to upstream files. Preserve existing behavior unless a confirmed bug
+  or an explicitly approved requirement calls for a change.
+- Keep the original application independently functional. Prefer separate modules and,
+  when needed, a separate entry point for fork features.
+- Reuse upstream components. Prefer composition or inheritance over monkey patching.
+- Modify upstream source for fork features only with explicit user approval and when
+  no practical alternative exists.
+- Defer GUI development until the download, cache, and archive mechanisms are stable.
+
+## Data integrity
+
+- Never silently delete downloaded images, archives, or cached data. Never invalidate
+  the entire cache automatically.
+- Preserve valid files and reuse valid cached images where appropriate. Preserve
+  image quality unless conversion is explicitly required.
+- Never silently create incomplete or corrupt archives. Prefer atomic writes and safe
+  replacement. Protect existing valid results if an operation fails.
 - Clean up temporary files created by the application.
 
-## 6. Network and security
+## Network and security
 
-- Never expose authentication tokens, cookies, or other sensitive information in logs.
-- Do not transmit authentication credentials to untrusted destinations.
-- Respect server rate limits and access restrictions.
-- Prefer bounded retries and explicit network timeouts.
-- Validate externally supplied data before using it in filesystem operations.
-- Do not disable security mechanisms as a workaround for application errors.
+- Keep credentials, cookies, tokens, and other sensitive information out of logs.
+  Never send credentials to untrusted destinations.
+- Respect rate limits and access restrictions. Prefer bounded retries and explicit timeouts.
+- Validate external data before using it in filesystem operations.
+- Never disable security mechanisms to work around application errors.
 
-## 7. Dependencies
+## Dependencies and file conventions
 
-- Avoid introducing unnecessary dependencies.
-- Prefer the Python standard library when practical.
-- Do not upgrade or replace existing dependencies without explicit approval.
-- Do not introduce additional frameworks for simple tasks.
-- Clearly justify any proposed dependency changes.
+- Prefer the Python standard library. Avoid unnecessary dependencies and frameworks.
+  Justify dependency changes and obtain explicit user approval before upgrading or
+  replacing existing dependencies.
+- Follow the existing code style and `.gitattributes`. Use UTF-8 and LF for new text
+  files unless repository attributes specify otherwise. End text files with a newline.
+- Preserve upstream line endings where consistent with repository attributes. Avoid
+  unrelated whitespace changes. Obtain explicit approval for repository-wide normalization.
 
-## 8. Testing
+## Testing
 
-- Add isolated regression tests for bug fixes.
-- Prefer the standard Python testing library when practical.
-- Use temporary directories and mock network requests.
-- Do not use real user data, credentials, or downloaded manga in automated tests.
-- Run relevant tests after modifying code.
-- Run the existing test suite whenever possible.
-- Never modify tests solely to conceal a regression.
-- Never claim that tests passed unless they were actually executed.
-- Explicitly report tests that could not be executed.
+- Add isolated regression tests for confirmed bugs whenever practical. Prefer `unittest`,
+  temporary directories, and mocked network requests. Keep test doubles local to the tests.
+- Never use real user data, credentials, or downloaded manga in automated tests.
+- Run relevant tests after modifying code and the full existing suite whenever possible.
+  Never change tests solely to hide a regression.
 
-## 9. Development workflow
+## Versioning and builds
 
-For every implementation task:
+- Follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
+  `VERSION` is the sole source of the application version. Change it only at the
+  user's explicit direction.
+- Builds must read the version without changing it. GitHub Actions must leave the
+  version and repository contents unchanged. Keep workflow permissions read-only
+  for repository contents and publish build outputs as workflow artifacts.
 
-1. Inspect the current implementation.
-2. Verify the reported problem.
-3. Identify the minimum necessary changes.
-4. Implement only the requested changes.
-5. Add or update relevant tests.
-6. Run validation and regression tests.
-7. Review the final diff for unintended changes.
-8. Provide a concise implementation report.
+## Changelog
 
-For analysis-only tasks, do not modify project files.
+- Maintain `CHANGELOG.md` in English using [Keep a Changelog 0.3.0](https://keepachangelog.com/en/0.3.0/).
+- Codex automatically records notable implemented changes under `Unreleased` without
+  waiting for a separate request. Keep this section first.
+- Describe changes from the user's perspective. Do not copy commit history or list
+  planned work.
+- Use only applicable categories from Added, Changed, Deprecated, Removed, Fixed,
+  and Security. Omit empty categories.
+- Preserve release history in reverse chronological order. Use ISO 8601 dates
+  (`YYYY-MM-DD`) and maintain reference links to Git tags and version comparisons.
 
-If a task requires changes outside its defined scope, explain the reason before proceeding.
+## Reporting
 
-## 10. Git workflow
-
-- Inspect the current branch and working tree before making changes.
-- Preserve existing user modifications.
-- Never revert unrelated changes.
-- Never create, delete, or switch branches without explicit permission.
-- Never commit, push, merge, or rebase without explicit permission.
-- Never perform destructive Git operations without explicit permission.
-- Keep changes focused and suitable for independent review.
-- Do not include fork-specific configuration or development instructions in upstream pull requests.
-
-## 11. Reporting
-
-- Provide reports in Russian.
-- Keep implementation reports concise and factual.
-- Reference affected files and functions.
-- Clearly distinguish verified facts from assumptions.
-- Report unresolved issues, limitations, and potential regressions.
-- Include test execution results and relevant commands.
-- Do not invent test results, problems, or technical conclusions.
-- Do not repeat the entire project audit unless explicitly requested.
-- At the end of every completed implementation task, provide a ready-to-use Git commit command.
-- Follow the Conventional Commits format.
-- Write commit messages in English.
-- Keep commit messages concise, specific, and descriptive of the actual changes.
-- The commit command must be the final line of the report.
-- Do not provide a commit command for analysis-only tasks or when no files were changed.
-- Never execute the commit command without explicit user approval.
-
-## 12. Scope control
-
-- Follow the current task scope.
-- Do not implement future roadmap items prematurely.
-- Do not introduce speculative functionality.
-- Do not change project architecture without explicit approval.
-- Do not update this file without explicit approval.
-
-Correctness, data integrity, and upstream compatibility take precedence over implementation speed.
-
-## 13. Code formatting and file conventions
-
-- Use LF line endings for all new text files unless otherwise specified in .gitattributes.
-- Preserve the existing line endings of upstream source files.
-- Never introduce unrelated line-ending changes.
-- Use UTF-8 encoding for new text files.
-- Preserve the existing code style of upstream files.
-- Do not perform unrelated formatting or whitespace changes.
-- Do not apply repository-wide formatting or line-ending normalization without explicit approval.
+- Report in Russian. Keep reports concise and factual. Identify affected files and
+  functions, relevant commands, test results, and any checks that could not run.
+- Distinguish verified facts from assumptions. State unresolved issues, limitations,
+  and potential regressions. Never invent results or repeat the full audit unless requested.
+- For completed implementation tasks with file changes, end the report with a
+  ready-to-use Git commit command scoped to the intended files. Use a concise English
+  Conventional Commits message describing the changes. Omit the command for analysis-only
+  tasks and tasks with no file changes.
