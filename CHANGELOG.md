@@ -10,10 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Download manga sequentially from a TXT list of URLs and retry failed or unfinished titles using a separate file.
-- Select chapters before a batch starts. Titles and volumes start collapsed, expand independently, and show selected and total chapter counts. Select all chapters from a collapsed title or press Space on any volume header to select or clear its chapters without changing its expansion state. Collapsing a title preserves selections and remembers which volumes were open. Batch archives include only selected chapters, and skipped titles stay out of retry files.
+- Select chapters before a batch starts. Titles and volumes expand independently and show selected and total chapter counts. Select all chapters from a collapsed title or press Space on any volume header to select or clear its chapters without changing its expansion state. Collapsing a title preserves selections and remembers which volumes were open. Batch archives include only selected chapters, and skipped titles stay out of retry files.
 
 ### Changed
 
+- Direct links and TXT lists now share the same chapter picker, download and retry workflow. A single title opens with its volumes collapsed. Failed or cancelled direct downloads save a retry list in the working directory.
 - Moved the Python application to a `src` layout. After an editable install, run it with `python -m manga_downloader`.
 - Local Windows builds now include the build start date and time in the executable filename to preserve earlier builds. GitHub Actions filenames remain unchanged.
 

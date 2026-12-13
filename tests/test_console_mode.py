@@ -11,6 +11,7 @@ from prompt_toolkit.output import DummyOutput
 
 from manga_downloader.platforms import console_mode
 from manga_downloader import main
+from manga_downloader.batch import downloader
 
 
 class ConsoleModeTests(unittest.TestCase):
@@ -100,10 +101,15 @@ class ConsoleModeTests(unittest.TestCase):
         with (create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()),
               patch.object(main, "clear"),
               patch.object(main, "ask_url", return_value="https://web.usagi.one/b"),
-              patch.object(main, "run_group", side_effect=lambda *args: modes.append(self.mode)) as download,
+              patch.object(downloader, "MangaDownGroup") as group,
+              patch.object(downloader, "select_batch", return_value={"https://web.usagi.one/b": {("1", "2")}}),
               patch.object(main, "ask_continue", return_value=False)):
+            group.return_value.manga_name = "Test"
+            group.return_value.links = ["/b/1/2"]
+            group.return_value.start.side_effect = lambda: modes.append(self.mode)
             pipe.send_text("\x1b[B\r")
             main.main()
-        download.assert_called_once_with("https://web.usagi.one/b", "web.usagi.one", "cbz")
+        self.assertEqual(group.call_args.args, ("https://web.usagi.one/b", "web.usagi.one", "cbz"))
+        group.return_value.start.assert_called_once()
         self.assertEqual(modes, [0x02B7])
         self.assertEqual(self.mode, 0x02F7)

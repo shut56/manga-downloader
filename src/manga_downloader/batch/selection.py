@@ -21,9 +21,11 @@ class ChapterSelection:
         self.checked = set()
         for url, item in prepared.items():
             root = (url, None, None)
+            if total == 1:
+                self.expanded.add((url,))
             self.counts[root] = 0
             rows = self.groups[url] = [
-                Choice(f"[{item.index}/{total}] {item.title}", value=(url,)),
+                Choice(f"[{item.index}/{total}] {item.title}" if total > 1 else item.title, value=(url,)),
                 Separator(url),
                 Choice("Выбрать все", value=root),
             ]
@@ -192,10 +194,10 @@ def select_batch(prepared, total, style):
     def prompt():
         if confirmed:
             return [("class:answer", "Выбор глав подтверждён.")]
-        item = prepared[tree.current[0]]
+        title = tree.groups[tree.current[0]][0].title
         return [
             ("class:qmark", "? "),
-            ("class:question", f"Выберите главы [{item.index}/{total}] {item.title}\n"),
+            ("class:question", f"Выберите главы {title}\n"),
             ("class:instruction", "↑↓ строка · → раскрыть · ← свернуть/к заголовку · Пробел выбор · Enter подтвердить"),
         ]
 

@@ -69,9 +69,11 @@ def read_queue(path):
 
 
 def save_retry(path, urls):
+    folder = path.parent if path else Path.cwd()
+    stem = path.stem if path else "manga"
     for index in count(1):
         suffix = "" if index == 1 else f"_{index}"
-        target = path.with_name(f"{path.stem}_retry{suffix}.txt")
+        target = folder / f"{stem}_retry{suffix}.txt"
         try:
             with target.open("x", encoding="utf-8", newline="\n") as out:
                 out.writelines(url + "\n" for url in urls)
@@ -175,27 +177,43 @@ def queue_candidates(path):
     return [local] if local == fallback else [local, fallback]
 
 
-def run_queue(path, ask_format, ask_token, style=None):
+def load_queue(source):
+    path = source if isinstance(source, Path) else queue_path(source)
+    if path is None:
+        url = source.strip()
+        domain = domain_of(url)
+        if not domain:
+            print("Недопустимая или неподдерживаемая ссылка.")
+            return None
+        return {url: domain}, [], None
+
     candidates = queue_candidates(path)
     for path in candidates:
         try:
             urls, invalid = read_queue(path)
-            break
+            print(f"Файл очереди: {path}")
+            return urls, invalid, path
         except FileNotFoundError:
             continue
         except UnicodeDecodeError:
             print(f"Неверная кодировка TXT-файла: {path}. Требуется UTF-8.")
-            return False
+            return None
         except (OSError, ValueError) as error:
             print(f"Не удалось прочитать TXT-файл {path}: {error}")
-            return False
-    else:
-        print("TXT-файл не найден. Проверены пути:", *candidates, sep="\n")
+            return None
+    print("TXT-файл не найден. Проверены пути:", *candidates, sep="\n")
+    return None
+
+
+def run_queue(source, ask_format, ask_token, style=None):
+    queue = load_queue(source)
+    if queue is None:
         return False
 
-    print(f"Файл очереди: {path}")
+    urls, invalid, path = queue
     total = len(urls)
-    print(f"Пакетное скачивание. Допустимых ссылок: {total}")
+    if total > 1:
+        print(f"Пакетное скачивание. Допустимых ссылок: {total}")
     if invalid:
         print("Недопустимые или неподдерживаемые ссылки в строках:", *invalid)
     if not total:
@@ -219,13 +237,14 @@ def run_queue(path, ask_format, ask_token, style=None):
                 tokens[name] = ask_token()
         for index, (url, domain) in enumerate(urls.items(), 1):
             current = url
-            print(f"[{index}/{total}] {url} — получение списка глав...")
+            prefix = f"[{index}/{total}] {url}" if total > 1 else url
+            print(f"{prefix} — получение списка глав...")
             item = Operation(tokens.get(service(domain), ""), index=index)
             try:
                 item.prepare(url, domain, fmt)
             except Exception as error:
                 failures[url] = describe(error, tokens)
-                print(f"[{index}/{total}] {url} — ошибка: {failures[url]}")
+                print(f"{prefix} — ошибка: {failures[url]}")
             else:
                 prepared[url] = item
             current = None
@@ -234,7 +253,7 @@ def run_queue(path, ask_format, ask_token, style=None):
         skipped = {url for url in prepared if not selected[url]}
         browser_error = None
         for index, url in enumerate(urls, 1):
-            prefix = f"[{index}/{total}] {url}"
+            prefix = f"[{index}/{total}] {url}" if total > 1 else url
             if url in failures:
                 status = "ошибка подготовки"
             elif url in skipped:
@@ -258,15 +277,21 @@ def run_queue(path, ask_format, ask_token, style=None):
                     completed.add(url)
                     status = "операция завершена"
                 current = None
-            print(f"{prefix} — {status}\nОбработано: {index} из {total}")
+            print(f"{prefix} — {status}")
+            if total > 1:
+                print(f"Обработано: {index} из {total}")
     except KeyboardInterrupt:
-        print("\nОчередь остановлена.")
+        print("\nОчередь остановлена." if total > 1 else "\nСкачивание остановлено.")
 
-    print(f"\nВсего ссылок: {total}. Завершено операций: {len(completed)}. "
-          f"Пропущено по выбору: {len(skipped)}. Ошибок: {len(failures)}. Недопустимых строк: {len(invalid)}.")
+    if total > 1:
+        print(f"\nВсего ссылок: {total}. Завершено операций: {len(completed)}. "
+              f"Пропущено по выбору: {len(skipped)}. Ошибок: {len(failures)}. Недопустимых строк: {len(invalid)}.")
+    else:
+        print(f"Завершено операций: {len(completed)}.")
     print("Полнота набора страниц не проверялась.")
-    for url, message in failures.items():
-        print(f"Ошибка: {url} — {message}")
+    if total > 1:
+        for url, message in failures.items():
+            print(f"Ошибка: {url} — {message}")
     if invalid:
         print("Пропущены строки:", *invalid)
     if current:

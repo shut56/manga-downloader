@@ -32,16 +32,16 @@ class PackageTests(unittest.TestCase):
 
     def test_downloads_and_profile_follow_working_directory(self):
         with (tempfile.TemporaryDirectory() as tmp, patch("os.getcwd", return_value=tmp),
-              patch.object(main.MangaDownGroup, "get_manga_data"),
-              patch.object(main.MangaDownGroup, "get_chapter_links"),
-              patch.object(main.MangaDown_MLib, "get_tok"),
-              patch.object(main.MangaDown_MLib, "get_slug"),
-              patch.object(main.MangaDown_MLib, "get_manga_data"),
-              patch.object(main.MangaDown_MLib, "get_chapters")):
-            group = main.MangaDownGroup("https://web.usagi.one/b", "web.usagi.one", "images",
-                                        auto_start=False)
-            lib = main.MangaDown_MLib("https://mangalib.me/a", "mangalib.me", "", "images",
-                                      "", 1, auto_start=False)
+              patch.object(downloader.MangaDownGroup, "get_manga_data"),
+              patch.object(downloader.MangaDownGroup, "get_chapter_links"),
+              patch.object(downloader.MangaDown_MLib, "get_tok"),
+              patch.object(downloader.MangaDown_MLib, "get_slug"),
+              patch.object(downloader.MangaDown_MLib, "get_manga_data"),
+              patch.object(downloader.MangaDown_MLib, "get_chapters")):
+            group = downloader.MangaDownGroup("https://web.usagi.one/b", "web.usagi.one", "images",
+                                              auto_start=False)
+            lib = downloader.MangaDown_MLib("https://mangalib.me/a", "mangalib.me", "", "images",
+                                            "", 1, auto_start=False)
             self.assertEqual(group.cwd, tmp)
             self.assertEqual(lib.my_cwd, tmp)
             self.assertEqual(Path(group.profile_path), Path(tmp) / "chrome_profile")

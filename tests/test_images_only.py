@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from manga_downloader import main
 from manga_downloader import utils
+from manga_downloader.batch import downloader as batch
 
 
 class OutputModeTests(unittest.TestCase):
@@ -27,17 +28,18 @@ class OutputModeTests(unittest.TestCase):
                 self.assertEqual(utils.selection(), expected)
 
     def download(self, domain, fmt, root):
+        url = f"https://{domain}/manga/test"
         with (
             patch("os.getcwd", return_value=str(root)),
             patch("builtins.input", return_value=""),
             patch("requests.get") as get,
             patch("httplib2.Http") as http,
             patch("time.sleep"),
-            patch.object(main, "ask_url", return_value=f"https://{domain}/manga/test"),
+            patch.object(main, "ask_url", return_value=url),
             patch.object(main, "ask_format", return_value=fmt),
             patch.object(main, "clear"),
-            patch.object(main, "select_chapters", return_value=[("1", "2")]),
-            patch.object(main.MangaDownGroup, "init_driver") as driver,
+            patch.object(batch, "select_batch", return_value={url: {("1", "2")}}),
+            patch.object(batch.MangaDownGroup, "init_driver") as driver,
         ):
             get.return_value.status_code = 200
             get.return_value.json.side_effect = [
@@ -51,20 +53,21 @@ class OutputModeTests(unittest.TestCase):
                 b'<a class="chapter-link" href="/test/1/2"></a></div>'
             )
             driver.return_value.page_source = """<script>rm_h.readerInit(['https://example.org/','',"page.webp"])</script>"""
+            driver.return_value.current_url = url
             http.return_value.request.return_value = (Mock(status=200), b"original webp")
             with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
                 main.run()
             http.return_value.request.assert_called_once()
-            if domain in main.GROUP_L:
+            if domain in batch.GROUP_L:
                 driver.return_value.quit.assert_called_once()
             return stdout.getvalue(), stderr.getvalue()
 
     def test_images_only(self):
-        for domain in main.M_LIB + main.H_LIB + main.GROUP_L:
+        for domain in batch.M_LIB + batch.H_LIB + batch.GROUP_L:
             with self.subTest(domain=domain), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp) / "Test"
                 root.mkdir()
-                volume = "1" if domain in main.GROUP_L else "vol1"
+                volume = "1" if domain in batch.GROUP_L else "vol1"
                 archives = [root / f"{volume}.{ext}" for ext in ("pdf", "cbz")]
                 for archive in archives:
                     archive.write_bytes(b"existing")
@@ -83,7 +86,7 @@ class OutputModeTests(unittest.TestCase):
                     self.assertEqual(archive.read_bytes(), b"existing")
 
     def test_archive_modes(self):
-        for domain in (main.M_LIB[0], main.GROUP_L[0]):
+        for domain in batch.M_LIB + batch.H_LIB + batch.GROUP_L:
             for fmt in ("pdf", "cbz"):
                 with self.subTest(domain=domain, fmt=fmt), tempfile.TemporaryDirectory() as tmp, \
                         patch("manga_downloader.utils.build_pdf") as pdf, patch("manga_downloader.utils.build_cbz") as cbz:
