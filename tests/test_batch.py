@@ -71,22 +71,83 @@ class SelectionTests(unittest.TestCase):
     def interact(self, keys):
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
             pipe.send_text(keys)
-            return batch_selection.select_batch(self.items, 2, main.custom_style)
+            return batch_selection.select_batch(self.items, len(self.items), main.custom_style)
+
+    def test_collapsed_headers_and_counters(self):
+        tree = self.tree
+        control = batch_selection.ChapterControl(tree)
+        self.assertEqual(len(tree.choices), 6)
+        self.assertEqual(tree.current, (LIB,))
+        self.assertIn("▶", control.line(0)[-1][1])
+        self.assertIn("(0/3)", control.line(0)[-1][1])
+        tree.move(1)
+        tree.toggle(tree.current)
+        self.assertIn("(3/3)", control.line(0)[-1][1])
+        self.assertIn("(0/3)", control.line(tree.starts[OTHER])[-1][1])
+        tree.expand()
+        self.assertIn("▼", control.line(0)[-1][1])
+        tree.move(1)
+        tree.toggle(tree.current)
+        self.assertIn("(1/3)", control.line(0)[-1][1])
+        tree.move(1)
+        tree.toggle(tree.current)
+        tree.collapse()
+        self.assertIn("(2/3)", control.line(0)[-1][1])
+        self.assertEqual(tree.current, (LIB,))
+        tree.expand()
+        self.assertIn((LIB, "1", "1"), tree.checked)
+        self.assertNotIn((LIB, "1", "2"), tree.checked)
+        self.assertIn((LIB, "2", None), tree.checked)
+
+    def test_independent_expansion_and_cursor(self):
+        tree = self.tree
+        tree.expand()
+        tree.move(-1)
+        self.assertEqual(tree.current, (OTHER, None, None))
+        tree.expand()
+        tree.move(1)
+        self.assertEqual(tree.current, (OTHER, "1", None))
+        tree.collapse()
+        self.assertEqual(tree.current, (OTHER,))
+        self.assertEqual(tree.expanded, {LIB})
+        tree.move(-1)
+        self.assertEqual(tree.current, (LIB, "2", "1"))
+        tree.collapse()
+        self.assertEqual(tree.cursor, 0)
+        tree.move(-1)
+        self.assertEqual(tree.current, (OTHER, None, None))
+        tree.move(1)
+        self.assertEqual(tree.current, (LIB,))
+
+    def test_large_interactive_queue_includes_hidden_chapters(self):
+        self.items = {
+            url: SimpleNamespace(title="Манга", index=index,
+                                 volumes={"1": [str(i) for i in range(1, 1001)]})
+            for index, url in enumerate((LIB, GROUP, OTHER), 1)
+        }
+        down, right, left = "\x1b[B", "\x1b[C", "\x1b[D"
+        first = right + down * 3 + " " + left
+        second = down * 3 + " "
+        third = down + right + down * 1002 + " " + left
+        self.assertEqual(self.interact(first + second + third + "\r"),
+                         {LIB: {("1", "1")}, GROUP: {("1", str(i)) for i in range(1, 1001)},
+                          OTHER: {("1", "1000")}})
 
     def test_interactive_selection(self):
         labels = [choice.title for choice in self.tree.choices]
         self.assertEqual(labels.count("Выбрать все"), 2)
         for url, item in self.items.items():
             pos = self.tree.starts[url]
-            self.assertIn(f"[{item.index}/2] {item.title}", labels[pos - 2])
-            self.assertEqual(labels[pos - 1:pos + 1], [url, "Выбрать все"])
+            self.assertIn(f"[{item.index}/2] {item.title}", labels[pos])
+            self.assertEqual(labels[pos + 1:pos + 3], [url, "Выбрать все"])
         down, right, left = "\x1b[B", "\x1b[C", "\x1b[D"
-        self.assertEqual(self.interact(" " + right + down * 2 + " " + left + " \r"),
+        self.assertEqual(self.interact(" " + down * 2 + right + down * 3 + " " + left + " \r"),
                          {LIB: set(), OTHER: {("1", "1")}})
-        self.assertEqual(self.interact("ai" + down + " \r"),
+        self.assertEqual(self.interact("ai" + right + down * 2 + " \r"),
                          {LIB: {("1", "1"), ("1", "2")}, OTHER: set()})
-        with self.assertRaises(KeyboardInterrupt):
-            self.interact(" \x03\r")
+        for cancel in ("\x03", "\x11"):
+            with self.assertRaises(KeyboardInterrupt):
+                self.interact(down + " " + cancel + "\r")
 
 
 class QueueTests(unittest.TestCase):
@@ -435,7 +496,8 @@ class QueueTests(unittest.TestCase):
         main.MangaDownGroup.init_driver.side_effect = start_driver
         down, right = "\x1b[B", "\x1b[C"
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-            pipe.send_text(down * 2 + " " + right + right + down * 3 + " \r")
+            left = "\x1b[D"
+            pipe.send_text(right + down * 3 + " " + left + down * 4 + right + down * 4 + " \r")
             self.queue(GROUP, GROUP + "2", GROUP + "3")
         self.assertEqual(self.get.call_count, 3)
         self.assertEqual(main.MangaDownGroup.init_driver.call_count, 2)

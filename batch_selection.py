@@ -1,38 +1,78 @@
 """Выбор глав для всей очереди с независимыми флажками каждой манги."""
 from prompt_toolkit.application import Application
+from prompt_toolkit.data_structures import Point
+from prompt_toolkit.filters import is_done
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
+from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UIControl
 from questionary import Choice, Question, Separator
-from questionary.prompts.common import InquirerControl, create_inquirer_layout
+from questionary.constants import DEFAULT_SELECTED_POINTER, INDICATOR_SELECTED, INDICATOR_UNSELECTED
 from questionary.styles import merge_styles_default
 
 
 class ChapterSelection:
     def __init__(self, prepared, total):
-        self.choices = []
-        self.starts = {}
+        self.groups = {}
+        self.expanded = set()
+        self.counts = {}
         self.children = {}
         self.parents = {}
         self.checked = set()
         for url, item in prepared.items():
-            self.choices.append(Separator(f"── [{item.index}/{total}] {item.title}"))
-            self.choices.append(Separator(url))
-            self.starts[url] = len(self.choices)
             root = (url, None, None)
-            self.choices.append(Choice("Выбрать все", value=root))
+            self.counts[url] = 0
+            rows = self.groups[url] = [
+                Choice(f"[{item.index}/{total}] {item.title}", value=(url,)),
+                Separator(url),
+                Choice("Выбрать все", value=root),
+            ]
             self.children[root] = set()
             self.parents[url] = [root]
             for volume, chapters in item.volumes.items():
                 parent = (url, volume, None)
-                self.choices.append(Choice(f"  Том {volume}", value=parent))
+                rows.append(Choice(f"  Том {volume}", value=parent))
                 self.parents[url].append(parent)
                 self.children[parent] = set()
                 for chapter in chapters:
                     key = (url, volume, chapter)
-                    self.choices.append(Choice(f"      Глава {chapter}", value=key))
+                    rows.append(Choice(f"      Глава {chapter}", value=key))
                     self.children[parent].add(key)
                 self.children[root].update(self.children[parent])
+        self.cursor = 0
+        self._visible_rows()
+
+    def _visible_rows(self):
+        self.choices = []
+        self.starts = {}
+        for url, rows in self.groups.items():
+            self.starts[url] = len(self.choices)
+            self.choices.extend(rows if url in self.expanded else rows[:3])
+
+    @property
+    def current(self):
+        return self.choices[self.cursor].value
+
+    def move(self, step):
+        self.cursor = (self.cursor + step) % len(self.choices)
+        if isinstance(self.choices[self.cursor], Separator):
+            self.cursor = (self.cursor + step) % len(self.choices)
+
+    def expand(self):
+        url = self.current[0]
+        if url not in self.expanded:
+            self.expanded.add(url)
+            self._visible_rows()
+
+    def collapse(self):
+        url = self.current[0]
+        self.cursor = self.starts[url]
+        if url in self.expanded:
+            self.expanded.remove(url)
+            self._visible_rows()
 
     def toggle(self, key):
+        if len(key) == 1:  # Заголовок без флажка.
+            return
         leaves = self.children.get(key, {key})
         if key in self.checked:
             self.checked.difference_update(leaves)
@@ -43,45 +83,79 @@ class ChapterSelection:
                 self.checked.add(parent)
             else:
                 self.checked.discard(parent)
+        url = key[0]
+        self.counts[url] = len(self.children[(url, None, None)] & self.checked)
 
     def result(self):
-        selected = {url: set() for url in self.starts}
+        selected = {url: set() for url in self.groups}
         for url, volume, chapter in self.checked:
             if chapter is not None:
                 selected[url].add((volume, chapter))
         return selected
 
 
+class ChapterControl(UIControl):
+    """Форматируем только строки, запрошенные окном терминала."""
+
+    def __init__(self, tree):
+        self.tree = tree
+
+    def is_focusable(self):
+        return True
+
+    def preferred_height(self, width, max_available_height, wrap_lines, get_line_prefix):
+        return min(len(self.tree.choices), max_available_height)
+
+    def create_content(self, width, height):
+        return UIContent(get_line=self.line, line_count=len(self.tree.choices),
+                         cursor_position=Point(x=0, y=self.tree.cursor), show_cursor=False)
+
+    def line(self, index):
+        tree = self.tree
+        row = tree.choices[index]
+        focused = index == tree.cursor
+        pointer = ("class:pointer", f" {DEFAULT_SELECTED_POINTER} ") if focused else ("", "   ")
+        if isinstance(row, Separator):
+            return [pointer, ("class:separator", row.title)]
+        if len(row.value) == 1:
+            url = row.value[0]
+            arrow = "▼" if url in tree.expanded else "▶"
+            total = len(tree.children[(url, None, None)])
+            label = f"{arrow} ({tree.counts[url]}/{total}) {row.title}"
+            return [pointer, ("class:highlighted" if focused else "class:question", label)]
+        checked = row.value in tree.checked
+        marker = INDICATOR_SELECTED if checked else INDICATOR_UNSELECTED
+        style = "class:selected" if checked else "class:text"
+        return [pointer, (style, marker + " "), ("class:highlighted" if focused else style, row.title)]
+
+
 def select_batch(prepared, total, style):
-    # Используем список questionary без глобальных команд выбора и инверсии.
     tree = ChapterSelection(prepared, total)
-    control = InquirerControl(tree.choices, None)
-    control.selected_options = tree.checked
+    control = ChapterControl(tree)
     bindings = KeyBindings()
-    urls = list(tree.starts)
+    confirmed = False
 
     @bindings.add("up")
     @bindings.add("down")
     def move(event):
-        step = control.select_next if event.key_sequence[0].key == "down" else control.select_previous
-        step()
-        while not control.is_selection_valid():
-            step()
+        tree.move(1 if event.key_sequence[0].key == "down" else -1)
 
     @bindings.add("left")
+    def collapse(event):
+        tree.collapse()
+
     @bindings.add("right")
-    def jump(event):
-        direction = 1 if event.key_sequence[0].key == "right" else -1
-        index = urls.index(control.get_pointed_at().value[0])
-        control.pointed_at = tree.starts[urls[(index + direction) % len(urls)]]
+    def expand(event):
+        tree.expand()
 
     @bindings.add(" ")
     def toggle(event):
-        tree.toggle(control.get_pointed_at().value)
+        tree.toggle(tree.current)
 
     @bindings.add("enter")
     def confirm(event):
-        control.is_answered = True
+        nonlocal confirmed
+        confirmed = True
         event.app.exit(result=tree.result())
 
     @bindings.add("c-c")
@@ -90,15 +164,18 @@ def select_batch(prepared, total, style):
         event.app.exit(exception=KeyboardInterrupt)
 
     def prompt():
-        if control.is_answered:
+        if confirmed:
             return [("class:answer", "Выбор глав подтверждён.")]
-        item = prepared[control.get_pointed_at().value[0]]
+        item = prepared[tree.current[0]]
         return [
             ("class:qmark", "? "),
             ("class:question", f"Выберите главы [{item.index}/{total}] {item.title}\n"),
-            ("class:instruction", "↑↓ — строка, ←→ — манга, пробел — отметить или снять, Enter — подтвердить"),
+            ("class:instruction", "↑↓ строка · → раскрыть · ← свернуть · Пробел — выбор · Enter — подтвердить"),
         ]
 
-    layout = create_inquirer_layout(control, prompt)
+    layout = Layout(HSplit([
+        Window(FormattedTextControl(prompt), wrap_lines=True, dont_extend_height=True),
+        ConditionalContainer(Window(control, dont_extend_height=True), filter=~is_done),
+    ]), focused_element=control)
     app = Application(layout=layout, key_bindings=bindings, style=merge_styles_default([style]))
     return Question(app).unsafe_ask()
