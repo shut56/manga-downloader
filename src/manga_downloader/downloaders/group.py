@@ -1,4 +1,5 @@
 import os
+from http.cookiejar import DefaultCookiePolicy
 import random
 import time
 import re
@@ -7,13 +8,14 @@ from tqdm import tqdm
 import requests
 import httplib2
 from bs4 import BeautifulSoup
-from utils import convert_output_file, check_status, sanitize_filename
-from selenium import webdriver
+from manga_downloader.utils import convert_output_file, check_status, sanitize_filename, request_image
+from manga_downloader.browser.lifecycle import BrowserLifecycle
 from selenium.webdriver.chrome.options import Options
-from exceptions import ChapterFetchError, DownloadError, MangaNotFoundError
+from manga_downloader.exceptions import BrowserUnavailable, ChapterFetchError, DownloadError, MangaNotFoundError
 
 class MangaDownGroup:
-    def __init__(self, url, dom, sel, auto_start=True):
+    def __init__(self, url, dom, sel, auto_start=True, *, batch=None):
+        self.batch = batch
         self.url = url
         self.domain = dom
         self.sel = sel
@@ -56,12 +58,16 @@ class MangaDownGroup:
         self.cwd = os.getcwd()
         self.driver = None
         self.http = None               # httplib2 клиент
-        self.cookie_header = ""        # строка Cookie из Selenium
+        self.cookies = None
         self.authenticated = False
         self.PROFILE_DIR_NAME = "chrome_profile"
+        self.browser = BrowserLifecycle(self.profile_path)
 
-        self.get_manga_data()
-        self.get_chapter_links()
+        if batch:
+            self.get_chapter_links(self.get_manga_data())
+        else:
+            self.get_manga_data()
+            self.get_chapter_links()
 
         if auto_start:
             self.start()
@@ -79,14 +85,17 @@ class MangaDownGroup:
             self.create_path()
             self.refresh_http_client()
             self.download()
-            convert_output_file(self.cwd, self.manga_name, self.sel)
+            if self.batch:
+                self.batch.check()
+            convert_output_file(self.cwd, self.manga_name, self.sel,
+                                selected=self.batch.archive_chapters if self.batch else None)
         finally:
-            if self.driver is not None:
-                try:
-                    self.driver.quit()
-                except Exception:
-                    pass
+            try:
+                self.browser.close(self.driver)
+            finally:
                 self.driver = None
+                if self.http is not None:
+                    self.http.close()
 
     def get_manga_data(self):
         """Получает название манги из HTML страницы."""
@@ -95,30 +104,29 @@ class MangaDownGroup:
             check_status(response.status_code)
             page = BeautifulSoup(response.content, 'html.parser')
             self.manga_name = page.find_all('div', class_="py-1")[0].text
+            if self.batch:
+                return page
         except Exception as e:
             raise MangaNotFoundError(f"Ошибка при получении данных манги: {e}") from e
 
     def init_driver(self, headless=True):
         """Создаёт Chrome WebDriver с постоянным профилем."""
-        os.makedirs(self.profile_path, exist_ok=True)
         chrome_options = Options()
-        chrome_options.add_argument(f"--user-data-dir={self.profile_path}")
         chrome_options.add_argument("--profile-directory=Default")
         if headless:
             chrome_options.add_argument("--headless=new")
         chrome_options.add_argument("--disable-gpu")
         chrome_options.add_argument("--no-sandbox")
         chrome_options.add_argument("--disable-dev-shm-usage")
-        driver = webdriver.Chrome(options=chrome_options)
-        driver.command_executor.set_timeout(300)
-        return driver
+        return self.browser.start(chrome_options)
 
-    def get_chapter_links(self):
+    def get_chapter_links(self, page=None):
         """Получает ссылки на все главы (в обратном порядке, от старых к новым)."""
         try:
-            response = requests.get(self.url, headers=self.headers)
-            check_status(response.status_code)
-            page = BeautifulSoup(response.content, 'html.parser')
+            if page is None:
+                response = requests.get(self.url, headers=self.headers)
+                check_status(response.status_code)
+                page = BeautifulSoup(response.content, 'html.parser')
 
             self.links = [
                 link['href']
@@ -138,9 +146,14 @@ class MangaDownGroup:
         for link in self.links:
             parts = link.split("/")
             if len(parts) < 4:
+                if self.batch:
+                    raise ChapterFetchError("Некорректная ссылка на главу")
                 continue
             vol = parts[2]
             ch = parts[3].split("?", 1)[0]
+            if self.batch:
+                self.batch.validate_component(vol)
+                self.batch.validate_component(ch)
             os.makedirs(os.path.join(base_path, vol, ch), exist_ok=True)
 
     def with_mtr(self, url):
@@ -173,6 +186,8 @@ class MangaDownGroup:
                     continue
                 absolute = urljoin(self.url, href)
                 query = parse_qs(urlparse(absolute).query, keep_blank_values=True)
+                if urlparse(absolute).netloc.lower() != self.domain:
+                    continue
                 if query.get("d", [""])[0]:
                     auth_links[self._normalize_link(href)] = href
         return auth_links
@@ -197,6 +212,11 @@ class MangaDownGroup:
         if not allow_prompt:
             return False
 
+        if self.batch and self.batch.login_requested:
+            raise DownloadError("Авторизация не подтверждена")
+        if self.batch:
+            self.batch.login_requested = True
+
         print("\n" + "=" * 70)
         print("ТРЕБУЕТСЯ АВТОРИЗАЦИЯ")
         print("=" * 70)
@@ -206,11 +226,8 @@ class MangaDownGroup:
         print("2. Вернитесь сюда и нажмите Enter.")
         print("=" * 70)
 
-        try:
-            self.driver.quit()
-        except Exception:
-            pass
-
+        previous, self.driver = self.driver, None
+        self.browser.stop_driver(previous)
         self.driver = self.init_driver(headless=False)
         self.driver.get(self.url)
         input("\nПосле успешного входа нажмите Enter здесь... ")
@@ -226,23 +243,41 @@ class MangaDownGroup:
         return True
 
     def refresh_http_client(self):
-        """Создаёт httplib2 клиент и обновляет cookie_header из текущих cookies Selenium."""
+        """Обновляет клиент и сохраняет область действия cookies из Chrome."""
+        if self.http is not None:
+            self.http.close()
         self.http = httplib2.Http(".cache")
-
+        policy = DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain)
+        self.cookies = requests.cookies.RequestsCookieJar(policy=policy)
         if self.driver is None:
-            self.cookie_header = ""
             return
 
-        cookies = self.driver.get_cookies()
-        self.cookie_header = "; ".join(
-            f"{cookie['name']}={cookie['value']}"
-            for cookie in cookies
-        )
+        for item in self.driver.get_cookies():
+            domain = item.get("domain", "").lower()
+            domain_cookie = domain.startswith(".")
+            if domain != self.domain and not (domain_cookie and ("." + self.domain).endswith(domain)):
+                continue
+            cookie = requests.cookies.create_cookie(
+                item["name"], item["value"], domain=domain, path=item.get("path", "/"),
+                secure=item.get("secure", False), expires=item.get("expiry")
+            )
+            # Chrome отличает доменные cookies ведущей точкой.
+            cookie.domain_specified = domain_cookie
+            self.cookies.set_cookie(cookie)
+
+    def image_headers(self, url, chapter):
+        headers = self.headers_img.copy()
+        headers["Referer"] = urlparse(chapter)._replace(query="", fragment="").geturl()
+        request = requests.Request("GET", url).prepare()
+        cookies = requests.cookies.get_cookie_header(self.cookies, request)
+        if cookies:
+            headers["Cookie"] = cookies
+        return headers
 
     def authenticate_for_current_chapter(self):
         """
         Вызывается, когда требуется авторизация для текущей главы.
-        Если уже авторизованы, обновляет cookie_header (на случай протухания).
+        Если уже авторизованы, обновляет cookies (на случай протухания).
         Иначе запускает процесс ручной авторизации.
         """
         if self.authenticated:
@@ -311,16 +346,22 @@ class MangaDownGroup:
                     self.refresh_http_client()
                     break
 
+                except BrowserUnavailable:
+                    raise
                 except Exception as e:
                     if attempt >= max_attempts:
                         raise DownloadError(f"Ошибка при получении главы: {e}") from e
                     time.sleep(2.5)
 
             if not script_tag:
+                if self.batch:
+                    self.batch.failed(f"Не получены страницы тома {vol}, главы {ch}")
                 print(f"Пропуск том {vol} глава {ch}")
                 continue
 
             if "/static/deleted1.png" in (script_tag.string or ""):
+                if self.batch:
+                    self.batch.failed(f"Страницы скрыты для тома {vol}, главы {ch}")
                 print(f"Не удалось получить изображения том {vol} глава {ch}")
                 continue
 
@@ -331,6 +372,9 @@ class MangaDownGroup:
             )
             cleaned_urls = [(domain + path).split("?")[0] for domain, path in matches]
 
+            if self.batch and not cleaned_urls:
+                self.batch.failed(f"Нет изображений для тома {vol}, главы {ch}")
+
             # Скачиваем каждое изображение
             for i, src in enumerate(
                 tqdm(cleaned_urls, desc=f"Скачивание том {vol} глава {ch}"),
@@ -340,48 +384,42 @@ class MangaDownGroup:
                 if ext not in ("jpg", "jpeg", "png", "svg", "gif", "webp"):
                     ext = "jpg"
 
-                headers = dict(self.headers_img)
-                if self.cookie_header:
-                    headers["Cookie"] = self.cookie_header
-                headers["Referer"] = full_url
-
+                label = f"том {vol}, глава {ch}, стр. {i}" if self.batch else src
                 attempt = 0
                 max_attempts = 10
 
                 while attempt < max_attempts:
                     try:
-                        resp, content = self.http.request(
-                            src,
-                            method="GET",
-                            headers=headers
+                        resp, content = request_image(
+                            self.http, src, lambda url: self.image_headers(url, full_url)
                         )
 
                         # Если доступ запрещён, пробуем обновить cookies и повторить
-                        if resp.status in ("401", "403"):
+                        if resp.status in (401, 403):
                             print(f"Доступ к изображению запрещён ({resp.status}), обновляю cookies...")
 
                             if self.authenticated:
                                 self.refresh_http_client()
-                                headers["Cookie"] = self.cookie_header
                                 attempt += 1
                                 time.sleep(1)
                                 continue
 
                             self.authenticate_for_current_chapter()
-                            headers["Cookie"] = self.cookie_header
                             attempt += 1
                             time.sleep(1)
                             continue
 
                         # Временные ошибки сервера – повтор
                         if resp.status in (429, 522, 502):
-                            print(f"Ошибка скачивания {src}: {resp.status} — повтор")
+                            print(f"Ошибка скачивания {label}: {resp.status} — повтор")
                             attempt += 1
                             time.sleep(1)
                             continue
 
                         if resp.status != 200:
-                            print(f"Ошибка скачивания {src}: {resp.status}")
+                            if self.batch:
+                                self.batch.failed(f"{label}: HTTP {resp.status}")
+                            print(f"Ошибка скачивания {label}: {resp.status}")
                             break
 
                         # Сохраняем изображение
@@ -391,8 +429,19 @@ class MangaDownGroup:
                         time.sleep(random.uniform(0.25, 0.35))
                         break
 
+                    except BrowserUnavailable:
+                        raise
                     except Exception as e:
                         attempt += 1
-                        print(f"Ошибка при скачивании {src}: {e}. Попытка {attempt}/{max_attempts}.")
+                        if self.batch:
+                            if attempt >= max_attempts:
+                                self.batch.failed(f"{label}: {e}")
+                                break
+                            print(f"Ошибка при скачивании {label}. Попытка {attempt}/{max_attempts}.")
+                        else:
+                            print(f"Ошибка при скачивании {src}: {e}. Попытка {attempt}/{max_attempts}.")
                         if attempt < max_attempts:
                             time.sleep(0.5)
+                else:
+                    if self.batch:
+                        self.batch.failed(f"{label}: HTTP {resp.status}")

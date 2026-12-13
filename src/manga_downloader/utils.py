@@ -1,4 +1,6 @@
 import os
+from urllib.parse import urljoin
+import httplib2
 import json
 import math
 from decimal import Decimal, InvalidOperation
@@ -8,7 +10,32 @@ import re
 import zipfile
 from PIL import Image
 import tempfile
-from exceptions import DownloadError
+from manga_downloader.exceptions import DownloadError
+
+def request_image(http, url, headers_for):
+    """Пересчитываем права для каждого перехода с Cookie или Authorization."""
+    remaining = httplib2.DEFAULT_MAX_REDIRECTS
+    while True:
+        headers = headers_for(url)
+        if "Cookie" not in headers and "Authorization" not in headers:
+            return http.request(url, headers=headers, redirections=remaining)
+        # httplib2 может перенести Cookie на другой хост при перенаправлении.
+        try:
+            return http.request(url, headers=headers, redirections=0)
+        except httplib2.RedirectLimit as error:
+            if not remaining:
+                raise
+            if not error.response:
+                # Для перехода из кэша httplib2 не сообщает адрес назначения.
+                headers.pop("Cookie", None)
+                headers.pop("Authorization", None)
+                return http.request(url, headers=headers, redirections=remaining)
+            location = error.response.get("location")
+            if not location:
+                raise
+            url = urljoin(url, location)
+            remaining -= 1
+
 
 def selection():
     y = input("1 — PDF, 2 — CBZ, 3 — только изображения (по умолчанию PDF)")
@@ -57,7 +84,7 @@ def convert_webp_to_jpg(image_path):
 
     return temp_file.name
 
-def convert_output_file(my_cwd, manga_name, format):
+def convert_output_file(my_cwd, manga_name, format, *, selected=None):
     if format == "images":
         print("Скачивание изображений завершено.")
         return
@@ -75,12 +102,15 @@ def convert_output_file(my_cwd, manga_name, format):
         if Image.MIME.get(codec, "").startswith("image/")
     )
     volumes = sorted(
-        name for name in os.listdir(path) if os.path.isdir(os.path.join(path, name))
+        name for name in os.listdir(path)
+        if (selected is None or name in selected) and os.path.isdir(os.path.join(path, name))
     )
     for n in tqdm(volumes, desc=f'Прогресс создания {format}'):
         vol_path = os.path.join(path, n)
         chapters = []
         for name in sorted(os.listdir(vol_path)):
+            if selected is not None and name not in selected[n]:
+                continue
             if not os.path.isdir(os.path.join(vol_path, name)):
                 continue
             # Keep the original float syntax check, but sort without rounding.

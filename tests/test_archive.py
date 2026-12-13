@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import sys
 import tempfile
@@ -17,8 +18,9 @@ with patch.dict(sys.modules, {
     "PIL": Mock(Image=image),
     "tqdm": Mock(tqdm=lambda items, **kwargs: items),
 }):
-    sys.modules.pop("utils", None)
-    import utils
+    spec = importlib.util.find_spec("manga_downloader.utils")
+    utils = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(utils)
 
 
 class ArchiveTests(unittest.TestCase):

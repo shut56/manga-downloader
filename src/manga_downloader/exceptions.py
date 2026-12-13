@@ -12,3 +12,7 @@ class ChapterFetchError(MangaDownloaderError):
 
 class DownloadError(MangaDownloaderError):
     """Ошибка скачивания."""
+
+
+class BrowserUnavailable(MangaDownloaderError):
+    """Запуск браузера для текущего профиля невозможен."""

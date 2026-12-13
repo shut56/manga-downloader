@@ -1,15 +1,17 @@
 import re
+from contextlib import closing
+from urllib.parse import urlsplit
 import requests
 import os
 import time
 import random
 from tqdm import tqdm
 import httplib2
-from utils import convert_output_file, sanitize_filename
-from exceptions import ChapterFetchError, MangaNotFoundError
+from manga_downloader.utils import convert_output_file, sanitize_filename, request_image
+from manga_downloader.exceptions import ChapterFetchError, MangaNotFoundError
 
 class MangaDown_MLib:
-    def __init__(self, url, dom, img_url, sel, base_url, Site_Id, auto_start=True):
+    def __init__(self, url, dom, img_url, sel, base_url, Site_Id, auto_start=True, *, batch=None):
         self.url = url
         self.token = None
         self.manga_name = None
@@ -20,7 +22,11 @@ class MangaDown_MLib:
         self.img_url = img_url
         self.sel = sel
 
-        self.get_tok()
+        self.batch = batch
+        if batch:
+            self.token = batch.token
+        else:
+            self.get_tok()
         self.headers = {
             "Authorization": f"Bearer {self.token}",
             "Origin": f"{dom}",
@@ -41,7 +47,10 @@ class MangaDown_MLib:
     def start(self):
         self.create_path()
         self.download()
-        convert_output_file(self.my_cwd, self.manga_name, self.sel)
+        if self.batch:
+            self.batch.check()
+        convert_output_file(self.my_cwd, self.manga_name, self.sel,
+                            selected=self.batch.archive_chapters if self.batch else None)
 
     def get_tok(self):
         """Запрашивает токен авторизации."""
@@ -66,44 +75,63 @@ class MangaDown_MLib:
                     for page in pages
                 ]
 
+            if self.batch:
+                self.batch.failed(f"Том {vol}, глава {ch}: HTTP {response.status_code}")
             print(f"Ошибка при получении страниц: {response.status_code}")
             time.sleep(3)
             return None
 
         except Exception as e:
-            print(f"Ошибка при получении страниц: {e}")
+            if self.batch:
+                self.batch.failed(f"Том {vol}, глава {ch}: {e}")
+            else:
+                print(f"Ошибка при получении страниц: {e}")
             return None
 
     def download(self):
         """Скачивает все главы манги."""
-        h = httplib2.Http('.cache')
+        with closing(httplib2.Http('.cache')) as http:
+            self._download(http)
 
+    def image_headers(self, url):
+        headers = self.headers.copy()
+        target = urlsplit(url)
+        if target.scheme != "https" or target.netloc.lower() != self.img_url:
+            headers.pop("Authorization", None)
+        return headers
+
+    def _download(self, http):
         for vol in self.volumes:
             for ch in self.volumes[vol]:
                 page_urls = self.get_pages(vol, ch)
                 if not page_urls:
+                    if self.batch:
+                        self.batch.failed(f"Страницы не найдены для тома {vol}, главы {ch}")
                     print(f"Страницы не найдены для тома {vol}, главы {ch}!")
                     continue
 
                 path = os.path.join(self.my_cwd, self.manga_name, f'vol{vol}', ch)
 
                 for i, src in enumerate(tqdm(page_urls, desc=f'Скачивание том {vol} глава {ch}'), start=1):
+                    label = f"стр. {i}" if self.batch else src
                     fileType = src.split(".")[-1][:3]
 
                     if fileType not in ("jpg", "png", "svg", "gif"):
                         fileType = src.split(".")[-1][:4]
 
                     try:
-                        response, content = h.request(src, headers=self.headers)
+                        response, content = request_image(http, src, self.image_headers)
 
                         while response.status in (429, 522):
-                            print(f"Ошибка скачивания {src}: {response.status}")
+                            print(f"Ошибка скачивания {label}: {response.status}")
                             time.sleep(1)
                             print("Повторное скачивание")
-                            response, content = h.request(src, headers=self.headers)
+                            response, content = request_image(http, src, self.image_headers)
 
                         if response.status != 200:
-                            print(f"Ошибка скачивания {src}: {response.status}")
+                            if self.batch:
+                                self.batch.failed(f"Том {vol}, глава {ch}, стр. {i}: HTTP {response.status}")
+                            print(f"Ошибка скачивания {label}: {response.status}")
                             continue
 
                         with open(os.path.join(path, f"{i}.{fileType}"), 'wb') as f:
@@ -111,7 +139,10 @@ class MangaDown_MLib:
                         time.sleep(random.uniform(0.3, 0.45))
 
                     except Exception as e:
-                        print(f"Ошибка при скачивании страницы: {e}")
+                        if self.batch:
+                            self.batch.failed(f"Том {vol}, глава {ch}, стр. {i}: {e}")
+                        else:
+                            print(f"Ошибка при скачивании страницы: {e}")
 
     def create_path(self):
         """Создает структуру папок для сохранения."""
@@ -129,6 +160,8 @@ class MangaDown_MLib:
 
         try:
             response = requests.get(url, timeout=10, headers=self.headers)
+            if self.batch and response.status_code != 200:
+                raise ChapterFetchError(f"HTTP {response.status_code}")
             if response.status_code == 200:
                 data = response.json()
                 m_data = data.get("data", [])
@@ -159,6 +192,8 @@ class MangaDown_MLib:
 
         try:
             response = requests.get(f"{self.base_url}/{self.slug_url}", params=params, timeout=10, headers=self.headers)
+            if self.batch and response.status_code != 200:
+                raise MangaNotFoundError(f"HTTP {response.status_code}")
             if response.status_code == 200:
                 data = response.json()
                 self.manga_name = data.get("data", {}).get("name", "Unknown Manga")
