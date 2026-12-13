@@ -6,12 +6,18 @@ import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-# Test traversal and ZIP writing without loading the PDF and image codecs.
+# Import a private copy even when another test has already imported utils.
+image = Mock(MIME={"JPEG2000": "image/jp2", "PPM": "image/x-portable-anymap",
+                   "PDF": "application/pdf", "MPEG": "video/mpeg"})
+image.registered_extensions.return_value = {
+    ".jp2": "JPEG2000", ".ppm": "PPM", ".pdf": "PDF", ".mpg": "MPEG",
+}
 with patch.dict(sys.modules, {
     "img2pdf": Mock(),
-    "PIL": Mock(),
+    "PIL": Mock(Image=image),
     "tqdm": Mock(tqdm=lambda items, **kwargs: items),
 }):
+    sys.modules.pop("utils", None)
     import utils
 
 
@@ -21,7 +27,7 @@ class ArchiveTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "manga"
         self.page = self.write("1/1/1.jpg")
-        printer = patch("builtins.print")
+        printer = patch.object(utils, "print", create=True)
         self.output = printer.start()
         self.addCleanup(printer.stop)
 
@@ -95,8 +101,19 @@ class ArchiveTests(unittest.TestCase):
             "1/1/5.gif", "1/1/10.jpg",
         ])
 
+    def test_mangalib_image_extensions(self):
+        for name in ("1.jp2", "2.PPM", "3.pdf", "4.mpg"):
+            self.write("vol1/1/" + name)
+        self.convert()
+        self.assertEqual(self.contents("vol1"), ["vol1/1/1.jp2", "vol1/1/2.PPM"])
+
+    def test_distinct_chapter_numbers_do_not_round_to_a_tie(self):
+        self.write("1/01.0000000000000001/1.jpg")
+        self.convert()
+        self.assertEqual(self.contents(), ["1/1/1.jpg", "1/01.0000000000000001/1.jpg"])
+
     def test_unknown_chapters(self):
-        for name in ("extra2", "NaN", "inf"):
+        for name in ("extra2", "NaN", "inf", "1e-999999999999999999999"):
             self.write(f"1/{name}/1.jpg")
         self.convert()
         self.assertEqual(self.contents(), ["1/1/1.jpg"])

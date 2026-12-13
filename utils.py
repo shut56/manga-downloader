@@ -1,6 +1,7 @@
 import os
 import json
 import math
+from decimal import Decimal, InvalidOperation
 import img2pdf
 from tqdm import tqdm
 import re
@@ -58,9 +59,14 @@ def convert_output_file(my_cwd, manga_name, format):
     print(f'Создание {format}')
     path = os.path.join(my_cwd, manga_name)
 
-    image_extensions = (
+    # MangaLib also keeps extensions from page URLs. Pillow registers non-images too.
+    image_extensions = {
         ".jpg", ".jpeg", ".png", ".svg", ".gif", ".webp",
         ".bmp", ".tif", ".tiff", ".avif",
+    }
+    image_extensions.update(
+        ext for ext, codec in Image.registered_extensions().items()
+        if Image.MIME.get(codec, "").startswith("image/")
     )
     volumes = sorted(
         name for name in os.listdir(path) if os.path.isdir(os.path.join(path, name))
@@ -71,11 +77,12 @@ def convert_output_file(my_cwd, manga_name, format):
         for name in sorted(os.listdir(vol_path)):
             if not os.path.isdir(os.path.join(vol_path, name)):
                 continue
+            # Keep the original float syntax check, but sort without rounding.
             try:
-                number = float(name)
-            except ValueError:
+                number = Decimal(name) if math.isfinite(float(name)) else None
+            except (ValueError, InvalidOperation):
                 number = None
-            if number is None or not math.isfinite(number):
+            if number is None:
                 print(f"Пропуск главы с неизвестным номером: {os.path.join(vol_path, name)}")
                 continue
             chapters.append((number, name))
