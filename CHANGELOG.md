@@ -10,13 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Download all available chapters sequentially from a TXT list of manga URLs and retry failed or unfinished titles using a separate file.
-- Download selected chapters as original images without creating or changing PDF or CBZ files.
-- Stable Windows releases now include the standalone executable and its SHA-256 checksum on GitHub.
 
 ### Fixed
 
 - Fixed HTTP 403 errors on Seimanga in batch downloads by preserving the chapter Referer without its query parameters. Both modes now restrict cookies and tokens to their intended destinations.
 - Relative TXT queue paths now fall back to the application folder when the file is missing from the working directory. Missing files and invalid UTF-8 now have distinct error messages.
+
+## [0.9.0] - 2026-12-13
+
+### Added
+
+- The **Images only** option saves selected chapters in their original image formats and quality without creating or changing PDF or CBZ files.
+- Regression tests cover all three output formats and verify that Images only preserves existing archives.
+
+### Changed
+
+- Maintainers can publish a stable Windows release in one manual GitHub Actions run from `master`. The workflow creates an annotated tag on the tested commit and publishes the standalone executable and its SHA-256 checksum.
+- The release workflow checks for existing tags and releases, including drafts, and verifies the checksum before publication. It retains the tested files and release notes for recovery if publication fails.
 
 ## [0.8.1] - 2026-12-13
 
@@ -41,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The original Manga Downloader console application as the baseline for this fork.
 
-[Unreleased]: https://github.com/shut56/manga-downloader/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/shut56/manga-downloader/compare/d2c4d27452e5647a86199744039882d14bed7799...HEAD
+[0.9.0]: https://github.com/shut56/manga-downloader/compare/v0.8.1...d2c4d27452e5647a86199744039882d14bed7799
 [0.8.1]: https://github.com/shut56/manga-downloader/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/shut56/manga-downloader/tree/v0.8.0
