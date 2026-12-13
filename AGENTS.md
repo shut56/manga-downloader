@@ -90,9 +90,23 @@ changes, or editing this file.
 - Follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   `VERSION` is the sole source of the application version. Change it only at the
   user's explicit direction.
-- Builds must read the version without changing it. GitHub Actions must leave the
-  version and repository contents unchanged. Keep workflow permissions read-only
-  for repository contents and publish build outputs as workflow artifacts.
+- Builds and GitHub Actions must leave `VERSION`, tracked files, branches, and tags
+  unchanged. Use read-only repository permissions for all jobs except the release
+  publishing job described below.
+- `build-windows.yml` handles branch pushes and manual builds. Both Windows workflows
+  run tests and build the executable through `build.ps1`.
+
+## Stable Windows releases
+
+- Before requesting approval to push a new `vMAJOR.MINOR.PATCH` tag, verify that
+  the target commit is in the history of `master`, `VERSION` matches the tag, and
+  `CHANGELOG.md` has one dated section with release notes for that version.
+- Pushing the tag triggers `release-windows.yml` and authorizes automatic publication.
+  Obtain explicit approval for both the tag push and the resulting release.
+- Only the `publish` job may use `contents: write`. It uses the built-in GitHub token
+  to publish the tested executable and its SHA-256 checksum as a stable GitHub Release
+  for the existing tag. Never overwrite releases or assets. If a draft remains after
+  a failed upload, report it for manual review.
 
 ## Changelog
 
