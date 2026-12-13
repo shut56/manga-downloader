@@ -11,7 +11,9 @@ import tempfile
 from exceptions import DownloadError
 
 def selection():
-    y = input("Создать PDF или CBZ (по умолчанию PDF)")
+    y = input("1 — PDF, 2 — CBZ, 3 — только изображения (по умолчанию PDF)")
+    if y.lower() in ("images", "3", "i"):
+        return "images"
     if y in ["CBZ", "cbz", "2", "c"]:
         return "cbz"
     else:
@@ -56,6 +58,10 @@ def convert_webp_to_jpg(image_path):
     return temp_file.name
 
 def convert_output_file(my_cwd, manga_name, format):
+    if format == "images":
+        print("Скачивание изображений завершено.")
+        return
+
     print(f'Создание {format}')
     path = os.path.join(my_cwd, manga_name)
 

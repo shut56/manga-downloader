@@ -47,7 +47,8 @@ def ask_format():
         style=custom_style,
         choices=[
             "PDF",
-            "CBZ"
+            "CBZ",
+            questionary.Choice("Только изображения", value="images")
         ]
     ).ask()
     return result.lower()
