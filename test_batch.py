@@ -1,0 +1,339 @@
+import runpy
+import tempfile
+import unittest
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import main
+import batch_downloader as batch
+
+
+LIB = "https://mangalib.me/ru/manga/a?lang=ru&x=1"
+GROUP = "https://web.usagi.one/b"
+OTHER = "https://hentailib.me/manga/c"
+
+
+class QueueTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.path = self.root / "Моя очередь.TXT"
+        stack.enter_context(patch("httplib2.FileCache"))
+        self.out = stack.enter_context(redirect_stdout(StringIO()))
+        self.err = stack.enter_context(redirect_stderr(StringIO()))
+        self.fmt = Mock(return_value="images")
+        self.token = Mock(return_value="dummy-secret")
+
+    def queue(self, *lines):
+        self.path.write_text("\n".join(lines), encoding="utf-8")
+        return batch.run_queue(self.path, self.fmt, self.token)
+
+    def test_prompt(self):
+        with patch.object(main.questionary, "text") as prompt:
+            prompt.return_value.ask.return_value = LIB
+            self.assertEqual(main.ask_url(), LIB)
+            validate = prompt.call_args.kwargs["validate"]
+            for value in (LIB, GROUP, str(self.path), '"Моя очередь.txt"', "'dir/a.txt'"):
+                self.assertIs(validate(value), True)
+            self.assertIsNot(validate("https://unsupported.invalid/a.txt"), True)
+            self.assertEqual(batch.queue_path(f' "{self.path}" '), self.path)
+            self.assertEqual(batch.queue_path("'dir/a.txt'"), Path("dir/a.txt"))
+            self.assertIsNone(batch.queue_path(LIB + ".txt"))
+
+    def test_relative_queue_search_order(self):
+        work = self.root / "Рабочая папка"
+        work.mkdir()
+        for frozen in (False, True):
+            folder = self.root / ("EXE" if frozen else "Python")
+            folder.mkdir()
+            name = Path("списки") / f"Моя очередь {frozen}.txt"
+            fallback = folder / name
+            local = work / name
+            fallback.parent.mkdir()
+            local.parent.mkdir(exist_ok=True)
+            fallback.write_text(LIB, encoding="utf-8")
+            with (self.subTest(frozen=frozen), patch.object(Path, "cwd", return_value=work),
+                  patch.object(batch.sys, "frozen", frozen, create=True),
+                  patch.object(batch.sys, "executable", str(self.root / "EXE/app.exe")),
+                  patch.object(batch, "__file__", str(self.root / "Python/batch_downloader.py")),
+                  patch.object(batch.Operation, "download") as download):
+                path = batch.queue_path(f'"{name}"')
+                self.assertTrue(batch.run_queue(path, self.fmt, self.token))
+                download.assert_called_once_with(LIB, "mangalib.me", "images")
+                self.assertIn(f"Файл очереди: {fallback}", self.out.getvalue())
+
+                local.write_text(GROUP, encoding="utf-8")
+                download.reset_mock()
+                self.assertTrue(batch.run_queue(path, self.fmt, self.token))
+                download.assert_called_once_with(GROUP, "web.usagi.one", "images")
+                self.assertIn(f"Файл очереди: {local}", self.out.getvalue())
+                self.assertEqual(batch.queue_candidates(fallback), [fallback])
+
+    def test_only_missing_file_triggers_fallback(self):
+        work = self.root / "work"
+        work.mkdir()
+        name = Path("manga.txt")
+        with (patch.object(Path, "cwd", return_value=work),
+              patch.object(batch.sys, "frozen", True, create=True),
+              patch.object(batch.sys, "executable", str(self.root / "app.exe"))):
+            self.assertFalse(batch.run_queue(name, self.fmt, self.token))
+            self.assertIn("TXT-файл не найден", self.out.getvalue())
+            self.assertNotIn("UTF-8", self.out.getvalue())
+            self.assertIn(str(work / name), self.out.getvalue())
+            self.assertIn(str(self.root / name), self.out.getvalue())
+
+            (self.root / name).write_text(LIB, encoding="utf-8")
+            self.fmt.return_value = None
+            self.assertTrue(batch.run_queue(name, self.fmt, self.token))
+            self.assertEqual((self.root / "manga_retry.txt").read_text(encoding="utf-8"), LIB + "\n")
+            self.fmt.reset_mock()
+
+            (work / name).write_bytes(b"\xff")
+            self.assertFalse(batch.run_queue(name, self.fmt, self.token))
+            self.assertIn(f"Неверная кодировка TXT-файла: {work / name}", self.out.getvalue())
+            with patch.object(batch, "read_queue", side_effect=PermissionError("denied")) as read:
+                self.assertFalse(batch.run_queue(name, self.fmt, self.token))
+                read.assert_called_once_with(work / name)
+            self.fmt.assert_not_called()
+
+    def test_parse(self):
+        for encoding in ("utf-8", "utf-8-sig"):
+            data = f"  # comment\n\n  {LIB} \ninvalid\n{GROUP}\n{LIB}\n{LIB}&y=2".encode(encoding)
+            self.path.write_bytes(data)
+            urls, invalid = batch.read_queue(self.path)
+            self.assertEqual(list(urls), [LIB, GROUP, LIB + "&y=2"])
+            self.assertEqual(invalid, [4])
+            self.assertEqual(self.path.read_bytes(), data)
+
+    def test_invalid(self):
+        for url in ("ftp://mangalib.me/a", "//mangalib.me/a", "https://mangalib.me/",
+                    "https://mangalib.me.example.org/a", "https://evil.org//mangalib.me/a",
+                    "https://u:p@mangalib.me/a", "http://[", LIB + " x",
+                    LIB + "&access_token=secret", GROUP + "?cookie=secret"):
+            self.assertIsNone(batch.domain_of(url), url)
+        self.assertFalse(self.queue("", "# test", "bad"))
+        self.assertFalse(self.queue())
+        self.fmt.assert_not_called()
+
+    def test_read_errors_and_reprompt(self):
+        self.assertFalse(batch.run_queue(self.path, self.fmt, self.token))
+        self.path.write_bytes(b"\xff")
+        self.assertFalse(batch.run_queue(self.path, self.fmt, self.token))
+        with patch.object(Path, "open", side_effect=PermissionError("denied")):
+            self.assertFalse(batch.run_queue(self.path, self.fmt, self.token))
+        self.fmt.assert_not_called()
+        with (patch.object(main, "ask_url", side_effect=[str(self.path), LIB]),
+              patch.object(main, "ask_format", return_value="pdf"),
+              patch.object(main, "clear"), patch.object(main, "run_mlib") as run):
+            main.run()
+            run.assert_called_once_with(LIB, "mangalib.me", main.IMG_URLS[0],
+                                        "https://api.cdnlibs.org/api/manga", "1", "pdf")
+
+    def test_mixed_order_and_prompts(self):
+        urls = [f"https://{host}/manga/a" for host in main.M_LIB + main.GROUP_L + main.H_LIB]
+        self.path.write_text("\n".join(urls), encoding="utf-8")
+        events = []
+        with (patch.object(main, "ask_url", return_value=f'"{self.path}"'),
+              patch.object(main, "clear"), patch.object(main, "ask_format", self.fmt),
+              patch.object(main, "ask_token", side_effect=["lib", "other"]) as token,
+              patch.object(main, "select_chapters") as select,
+              patch.object(main, "ask_continue") as again,
+              patch.object(batch.Operation, "download", autospec=True) as download):
+            download.side_effect = lambda op, url, host, fmt: events.append((url, op.token, fmt))
+            main.run()
+            select.assert_not_called()
+            again.assert_not_called()
+            self.fmt.assert_called_once()
+            self.assertEqual(token.call_count, 2)
+        self.assertEqual(events, list(zip(urls, ["lib", "lib", "", "", "", "other"], ["images"] * 6)))
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+        self.assertIn("Обработано: 6 из 6", self.out.getvalue())
+
+    def test_failure_and_cancellation(self):
+        existing = self.root / "Моя очередь_retry.txt"
+        existing.write_bytes(b"keep")
+        lines = [LIB, "bad", GROUP, OTHER, GROUP + "2", LIB, GROUP + "?token=hidden"]
+        with patch.object(batch.Operation, "download", side_effect=[
+                ValueError("problem dummy-secret"), None, KeyboardInterrupt]) as download:
+            self.queue(*lines)
+        self.assertEqual(download.call_count, 3)
+        retry = self.root / "Моя очередь_retry_2.txt"
+        self.assertEqual(list(batch.read_queue(retry)[0]), [LIB, OTHER, GROUP + "2"])
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "\n".join(lines))
+        self.assertEqual(existing.read_bytes(), b"keep")
+        output = self.out.getvalue()
+        for text in ("строках: 2 7", "Всего ссылок: 4", "Завершено операций: 1", "Ошибок: 1",
+                     "ValueError: problem", "Прервано: " + OTHER, "Не обработано: " + GROUP + "2",
+                     str(retry.absolute())):
+            self.assertIn(text, output)
+        for text in ("dummy-secret", "hidden"):
+            self.assertNotIn(text, output + retry.read_text(encoding="utf-8"))
+
+    def test_cancel_before_start(self):
+        self.token.side_effect = KeyboardInterrupt
+        self.queue(LIB, GROUP)
+        self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]), [LIB, GROUP])
+
+    def test_image_headers(self):
+        headers = {"Cookie": "x=y", "Authorization": "Bearer test", "Referer": GROUP + "?d=x"}
+        client = batch.ImageClient("web.usagi.one")
+        with patch("httplib2.Http.request") as request:
+            client.request(GROUP, headers=headers)
+            self.assertEqual(request.call_args.args[3], headers)
+            for url in ("http://web.usagi.one/a", GROUP.replace(".one", ".one.evil.org")):
+                client.request(url, headers=headers, redirections=3)
+                self.assertEqual(request.call_args.args[3], {})
+        client.close()
+
+    def mock_downloads(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch("os.getcwd", return_value=str(self.root)))
+        stack.enter_context(patch("time.sleep"))
+        stack.enter_context(patch("builtins.input", side_effect=AssertionError("unexpected input")))
+        self.get = stack.enter_context(patch("requests.get"))
+        self.driver = stack.enter_context(patch.object(main.MangaDownGroup, "init_driver")).return_value
+        self.driver.current_url = GROUP
+        self.driver.get_cookies.return_value = [{"name": "sid", "value": "test", "path": "/"}]
+        self.driver.page_source = """<script>rm_h.readerInit(['https://external.invalid/','',"p.jpg"])</script>"""
+        self.request = stack.enter_context(patch("httplib2.Http.request", return_value=(Mock(status=200), b"jpg")))
+        self.close = stack.enter_context(patch("httplib2.Http.close"))
+        self.get.return_value.status_code = 200
+        self.get.return_value.content = (
+            b'<div class="py-1">B</div><div class="chapters">'
+            b'<a class="chapter-link" href="/b/1/2"></a>'
+            b'<a class="chapter-link" href="/b/1/1"></a></div>')
+        self.get.return_value.json.side_effect = [
+            {"data": {"name": "A"}},
+            {"data": [{"volume": "1", "number": ch} for ch in ("1", "2")]},
+            *[{"data": {"pages": [{"url": "https://external.invalid/p.jpg"}]}}] * 2,
+        ]
+
+    def test_images_and_scope(self):
+        self.mock_downloads()
+        archives = []
+        for title, volume in (("A", "vol1"), ("B", "1")):
+            (self.root / title).mkdir()
+            for ext in ("pdf", "cbz"):
+                archive = self.root / title / f"{volume}.{ext}"
+                archive.write_bytes(b"old")
+                archives.append(archive)
+        with (patch("utils.build_cbz") as cbz, patch("utils.build_pdf") as pdf,
+              patch("utils.fix_image") as fix, patch("utils.convert_webp_to_jpg") as convert,
+              patch("tempfile.NamedTemporaryFile") as temp):
+            self.queue(LIB, GROUP)
+            for action in (cbz, pdf, fix, convert, temp):
+                action.assert_not_called()
+        for archive in archives:
+            self.assertEqual(archive.read_bytes(), b"old")
+            for chapter in ("1", "2"):
+                self.assertEqual((archive.with_suffix("") / chapter / "1.jpg").read_bytes(), b"jpg")
+        self.assertEqual(self.request.call_count, 4)
+        for request in self.request.call_args_list:
+            self.assertNotIn("Cookie", request.args[3])
+            self.assertNotIn("Authorization", request.args[3])
+        self.assertEqual(self.get.call_args_list[0].kwargs["headers"]["Authorization"], "Bearer dummy-secret")
+        self.assertNotIn("Authorization", self.get.call_args.kwargs["headers"])
+        self.driver.quit.assert_called_once()
+        self.assertEqual(self.close.call_count, 2)
+        self.assertIn("Завершено операций: 2", self.out.getvalue())
+
+    def test_archives(self):
+        self.mock_downloads()
+        with patch("utils.build_pdf") as pdf, patch("utils.build_cbz") as cbz:
+            self.fmt.return_value = "pdf"
+            self.queue(LIB, GROUP)
+            self.assertEqual(pdf.call_count, 2)
+            cbz.assert_not_called()
+            self.fmt.return_value = "cbz"
+            self.queue(GROUP)
+            cbz.assert_called_once()
+            self.assertEqual(len(cbz.call_args.args[0]), 2)
+
+    def test_page_failure(self):
+        self.mock_downloads()
+        self.request.return_value = Mock(status=404), b""
+        self.fmt.return_value = "cbz"
+        with patch("utils.build_cbz") as build:
+            self.queue(LIB, GROUP)
+            build.assert_not_called()
+        self.assertIn("HTTP 404", self.out.getvalue())
+        self.assertIn("Ошибок: 2", self.out.getvalue())
+        self.driver.quit.assert_called_once()
+        self.assertEqual(self.close.call_count, 2)
+
+    def test_browser_login(self):
+        self.mock_downloads()
+        login = Mock(current_url=GROUP)
+        login.get_cookies.return_value = []
+        login.page_source = '<div class="chapters"><a class="chapter-link" href="/b/1/1?d=test"></a></div>'
+        self.driver.page_source = '<script>rm_h.readerInit("/static/deleted1.png")</script>'
+        with (patch.object(main.MangaDownGroup, "init_driver", side_effect=[self.driver, login]),
+              patch.object(main.MangaDownGroup, "selen", side_effect=[
+                  self.driver.page_source,
+                  *["""<script>rm_h.readerInit(['https://external.invalid/','',"p.jpg"])</script>"""] * 2]),
+              patch("builtins.input", return_value="") as prompt):
+            self.queue(GROUP)
+        prompt.assert_called_once()
+        login.quit.assert_called_once()
+        self.driver.quit.assert_called_once()
+        self.assertIn("ТРЕБУЕТСЯ АВТОРИЗАЦИЯ", self.out.getvalue())
+        self.assertIn("Завершено операций: 1", self.out.getvalue())
+
+    def test_continue_from_batch_to_single(self):
+        self.path.write_text(LIB, encoding="utf-8")
+        with (patch("os.system"), patch("questionary.text") as text,
+              patch("questionary.select") as fmt, patch("questionary.checkbox") as chapters,
+              patch("questionary.confirm") as again, patch("builtins.input", return_value="") as token,
+              patch.object(batch.Operation, "download") as download,
+              patch.object(main.MangaDown_MLib, "get_manga_data"),
+              patch.object(main.MangaDown_MLib, "get_chapters"),
+              patch.object(main.MangaDown_MLib, "start") as single):
+            text.return_value.ask.side_effect = [str(self.path), LIB]
+            fmt.return_value.ask.return_value = "CBZ"
+            chapters.return_value.ask.return_value = ["Том 1 Глава 2"]
+            again.return_value.ask.side_effect = [True, False]
+            runpy.run_module("main", run_name="__main__")
+            download.assert_called_once_with(LIB, "mangalib.me", "cbz")
+            single.assert_called_once()
+            chapters.assert_called_once()
+            self.assertEqual(token.call_count, 2)
+            self.assertEqual(again.call_count, 2)
+
+    def test_transient_and_exhausted_retries(self):
+        self.mock_downloads()
+        self.request.side_effect = [(Mock(status=502), b""),
+                                    (Mock(status=200), b"jpg")] + [(Mock(status=429), b"")] * 10
+        self.queue(GROUP)
+        self.assertEqual(self.request.call_count, 12)
+        self.assertIn("HTTP 429", self.out.getvalue())
+        self.assertNotIn("HTTP 502", self.out.getvalue())
+        self.assertEqual((self.root / "B/1/1/1.jpg").read_bytes(), b"jpg")
+        self.driver.quit.assert_called_once()
+
+    def test_metadata_failure_and_continuation(self):
+        self.mock_downloads()
+        self.get.side_effect = [Mock(status_code=403), self.get.return_value, self.get.return_value]
+        self.queue(LIB, GROUP)
+        self.assertIn("HTTP 403", self.out.getvalue())
+        self.assertIn("Завершено операций: 1", self.out.getvalue())
+        self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]), [LIB])
+
+    def test_browser_interrupt(self):
+        self.mock_downloads()
+        self.driver.get.side_effect = KeyboardInterrupt
+        self.queue(GROUP, LIB)
+        self.driver.quit.assert_called_once()
+        self.assertEqual(self.get.call_count, 2)
+        self.assertIn("Прервано: " + GROUP, self.out.getvalue())
+
+    def test_no_chapters(self):
+        self.mock_downloads()
+        self.get.return_value.content = b'<div class="py-1">B</div>'
+        self.queue(GROUP)
+        self.assertIn("Нет доступных глав", self.out.getvalue())
+        self.driver.quit.assert_not_called()
+        self.token.assert_not_called()

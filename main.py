@@ -5,6 +5,9 @@ from mangadown_mlib import MangaDown_MLib
 from mangadown_group import MangaDownGroup
 from exceptions import MangaDownloaderError
 from questionary import Style
+from batch_downloader import (
+    M_LIB, H_LIB, GROUP_L, IMG_URLS, SERVICES, service, queue_path, run_queue
+)
 
 custom_style = Style([
     ('qmark', 'fg:#ff9d00 bold'),
@@ -13,12 +16,6 @@ custom_style = Style([
     ('pointer', 'fg:#ff9d00 bold'),
     ('highlighted', 'fg:#ff9d00 bold'),
 ])
-
-# Поддерживаемые домены
-M_LIB = ["mangalib.me", "mangalib.org"]
-H_LIB = ["hentailib.me"]
-IMG_URLS = ["img3.cdnlibs.org", "img3h.hentaicdn.org"]
-GROUP_L = ["web.usagi.one", "1.seimanga.me", "a.zazaza.me"]
 
 # -------------------------------------------------
 # UI
@@ -34,10 +31,10 @@ def title():
 
 def ask_url():
     return questionary.text(
-        "Введите ссылку:",
+        "Введите ссылку на мангу или путь к TXT-файлу:",
         style=custom_style,
         validate=lambda text:
-        True if get_domain(text) in (M_LIB + H_LIB + GROUP_L)
+        True if queue_path(text) or get_domain(text) in (M_LIB + H_LIB + GROUP_L)
         else "Данный сайт не поддерживается"
     ).ask()
 
@@ -51,7 +48,7 @@ def ask_format():
             questionary.Choice("Только изображения", value="images")
         ]
     ).ask()
-    return result.lower()
+    return result.lower() if result else None
 
 def ask_token():
     print("\nВведите токен")
@@ -226,33 +223,25 @@ def run():
     clear()
     title()
 
-    url = ask_url()
+    while True:
+        url = ask_url()
+        if not url:
+            raise KeyboardInterrupt
+        path = queue_path(url)
+        if path is None:
+            break
+        if run_queue(path, ask_format, ask_token):
+            return
 
     dom = get_domain(url)
-
     fmt = ask_format()
+    if not fmt:
+        raise KeyboardInterrupt
 
-    if dom in M_LIB:
-
-        run_mlib(
-            url,
-            dom,
-            IMG_URLS[0],
-            "https://api.cdnlibs.org/api/manga",
-            "1",
-            fmt
-        )
-
-    elif dom in H_LIB:
-
-        run_mlib(
-            url,
-            dom,
-            IMG_URLS[1],
-            "https://hapi.hentaicdn.org/api/manga",
-            "4",
-            fmt
-        )
+    name = service(dom)
+    if name:
+        image, api, site = SERVICES[name]
+        run_mlib(url, dom, image, api, site, fmt)
 
     elif dom in GROUP_L:
 

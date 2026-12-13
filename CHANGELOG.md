@@ -9,8 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Download all available chapters sequentially from a TXT list of manga URLs and retry failed or unfinished titles using a separate file.
 - Download selected chapters as original images without creating or changing PDF or CBZ files.
 - Stable Windows releases now include the standalone executable and its SHA-256 checksum on GitHub.
+
+### Fixed
+
+- Relative TXT queue paths now fall back to the application folder when the file is missing from the working directory. Missing files and invalid UTF-8 now have distinct error messages.
 
 ## [0.8.1] - 2026-12-13
 
