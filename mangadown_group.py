@@ -62,8 +62,11 @@ class MangaDownGroup:
         self.authenticated = False
         self.PROFILE_DIR_NAME = "chrome_profile"
 
-        self.get_manga_data()
-        self.get_chapter_links()
+        if batch:
+            self.get_chapter_links(self.get_manga_data())
+        else:
+            self.get_manga_data()
+            self.get_chapter_links()
 
         if auto_start:
             self.start()
@@ -83,7 +86,8 @@ class MangaDownGroup:
             self.download()
             if self.batch:
                 self.batch.check()
-            convert_output_file(self.cwd, self.manga_name, self.sel)
+            convert_output_file(self.cwd, self.manga_name, self.sel,
+                                selected=self.batch.archive_chapters if self.batch else None)
         finally:
             if self.driver is not None:
                 try:
@@ -101,6 +105,8 @@ class MangaDownGroup:
             check_status(response.status_code)
             page = BeautifulSoup(response.content, 'html.parser')
             self.manga_name = page.find_all('div', class_="py-1")[0].text
+            if self.batch:
+                return page
         except Exception as e:
             raise MangaNotFoundError(f"Ошибка при получении данных манги: {e}") from e
 
@@ -123,12 +129,13 @@ class MangaDownGroup:
             raise
         return driver
 
-    def get_chapter_links(self):
+    def get_chapter_links(self, page=None):
         """Получает ссылки на все главы (в обратном порядке, от старых к новым)."""
         try:
-            response = requests.get(self.url, headers=self.headers)
-            check_status(response.status_code)
-            page = BeautifulSoup(response.content, 'html.parser')
+            if page is None:
+                response = requests.get(self.url, headers=self.headers)
+                check_status(response.status_code)
+                page = BeautifulSoup(response.content, 'html.parser')
 
             self.links = [
                 link['href']

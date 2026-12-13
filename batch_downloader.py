@@ -5,6 +5,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
+from batch_selection import select_batch
 from exceptions import DownloadError
 from utils import sanitize_filename
 from mangadown_group import MangaDownGroup
@@ -80,8 +81,9 @@ def save_retry(path, urls):
 
 
 class Operation:
-    def __init__(self, token=""):
+    def __init__(self, token="", *, index=1):
         self.token = token
+        self.index = index
         self.error = None
         self.login_requested = False
 
@@ -95,27 +97,56 @@ class Operation:
 
     @staticmethod
     def validate_component(value):
-        if not str(value).strip(" .") or re.search(r'[\\/:*?"<>|\x00-\x1f]', str(value)):
+        if value is None or not str(value).strip(" .") or re.search(r'[\\/:*?"<>|\x00-\x1f]', str(value)):
             raise DownloadError("Недопустимое имя папки манги, тома или главы")
 
-    def download(self, url, domain, fmt):
+    @staticmethod
+    def group_chapter(link):
+        parts = link.split("/")
+        if len(parts) < 4:
+            raise DownloadError("Некорректная ссылка на главу")
+        return parts[2], parts[3].split("?", 1)[0]
+
+    def prepare(self, url, domain, fmt):
         name = service(domain)
         if name:
             image, api, site = SERVICES[name]
             loader = MangaDown_MLib(url, domain, image, fmt, api, site,
                                     auto_start=False, batch=self)
-            available = any(loader.volumes.values())
-            for volume, chapters in loader.volumes.items():
-                self.validate_component(volume)
-                for chapter in chapters:
-                    self.validate_component(chapter)
+            chapters = ((vol, ch) for vol, numbers in loader.volumes.items() for ch in numbers)
         else:
             loader = MangaDownGroup(url, domain, fmt, auto_start=False, batch=self)
-            available = loader.links
-        if not available:
+            chapters = (self.group_chapter(link) for link in loader.links)
+
+        self.volumes = {}
+        for volume, chapter in chapters:
+            self.validate_component(volume)
+            self.validate_component(chapter)
+            self.volumes.setdefault(volume, {})[chapter] = None
+        if not self.volumes:
             raise DownloadError("Нет доступных глав")
-        self.validate_component(sanitize_filename(loader.manga_name))
-        loader.start()
+        self.title = loader.manga_name
+        self.validate_component(sanitize_filename(self.title))
+        self.loader = loader
+        self.is_mlib = bool(name)
+
+    def download(self, selected):
+        filtered = {}
+        for volume, chapters in self.volumes.items():
+            for chapter in chapters:
+                if (volume, chapter) in selected:
+                    filtered.setdefault(volume, []).append(chapter)
+        if self.is_mlib:
+            self.loader.volumes = filtered
+        else:
+            self.loader.links = [
+                link for link in self.loader.links if self.group_chapter(link) in selected
+            ]
+        self.archive_chapters = {}
+        for vol, chapters in filtered.items():
+            folder = f"vol{vol}" if self.is_mlib else str(vol)
+            self.archive_chapters[folder] = {str(ch) for ch in chapters}
+        self.loader.start()
 
 
 def describe(error, tokens):
@@ -137,7 +168,7 @@ def queue_candidates(path):
     return [local] if local == fallback else [local, fallback]
 
 
-def run_queue(path, ask_format, ask_token):
+def run_queue(path, ask_format, ask_token, style=None):
     candidates = queue_candidates(path)
     for path in candidates:
         try:
@@ -167,6 +198,8 @@ def run_queue(path, ask_format, ask_token):
     tokens = {}
     failures = {}
     completed = set()
+    skipped = set()
+    prepared = {}
     current = None
     try:
         fmt = ask_format()
@@ -179,23 +212,43 @@ def run_queue(path, ask_format, ask_token):
                 tokens[name] = ask_token()
         for index, (url, domain) in enumerate(urls.items(), 1):
             current = url
-            prefix = f"[{index}/{total}] {url}"
-            print(f"\n{prefix} — скачивание...")
+            print(f"[{index}/{total}] {url} — получение списка глав...")
+            item = Operation(tokens.get(service(domain), ""), index=index)
             try:
-                Operation(tokens.get(service(domain), "")).download(url, domain, fmt)
+                item.prepare(url, domain, fmt)
             except Exception as error:
                 failures[url] = describe(error, tokens)
-                status = f"ошибка — {failures[url]}"
+                print(f"[{index}/{total}] {url} — ошибка: {failures[url]}")
             else:
-                completed.add(url)
-                status = "операция завершена"
+                prepared[url] = item
             current = None
+
+        selected = select_batch(prepared, total, style) if prepared else {}
+        skipped = {url for url in prepared if not selected[url]}
+        for index, url in enumerate(urls, 1):
+            prefix = f"[{index}/{total}] {url}"
+            if url in failures:
+                status = "ошибка подготовки"
+            elif url in skipped:
+                status = "пропущено по выбору"
+            else:
+                current = url
+                print(f"\n{prefix} — скачивание...")
+                try:
+                    prepared[url].download(selected[url])
+                except Exception as error:
+                    failures[url] = describe(error, tokens)
+                    status = f"ошибка — {failures[url]}"
+                else:
+                    completed.add(url)
+                    status = "операция завершена"
+                current = None
             print(f"{prefix} — {status}\nОбработано: {index} из {total}")
     except KeyboardInterrupt:
         print("\nОчередь остановлена.")
 
     print(f"\nВсего ссылок: {total}. Завершено операций: {len(completed)}. "
-          f"Ошибок: {len(failures)}. Недопустимых строк: {len(invalid)}.")
+          f"Пропущено по выбору: {len(skipped)}. Ошибок: {len(failures)}. Недопустимых строк: {len(invalid)}.")
     print("Полнота набора страниц не проверялась.")
     for url, message in failures.items():
         print(f"Ошибка: {url} — {message}")
@@ -203,7 +256,7 @@ def run_queue(path, ask_format, ask_token):
         print("Пропущены строки:", *invalid)
     if current:
         print(f"Прервано: {current}")
-    retry = [url for url in urls if url not in completed]
+    retry = [url for url in urls if url not in completed and url not in skipped]
     for url in retry:
         if url != current and url not in failures:
             print(f"Не обработано: {url}")

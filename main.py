@@ -230,7 +230,7 @@ def run():
         path = queue_path(url)
         if path is None:
             break
-        if run_queue(path, ask_format, ask_token):
+        if run_queue(path, ask_format, ask_token, custom_style):
             return
 
     dom = get_domain(url)

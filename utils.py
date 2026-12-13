@@ -84,7 +84,7 @@ def convert_webp_to_jpg(image_path):
 
     return temp_file.name
 
-def convert_output_file(my_cwd, manga_name, format):
+def convert_output_file(my_cwd, manga_name, format, *, selected=None):
     if format == "images":
         print("Скачивание изображений завершено.")
         return
@@ -102,12 +102,15 @@ def convert_output_file(my_cwd, manga_name, format):
         if Image.MIME.get(codec, "").startswith("image/")
     )
     volumes = sorted(
-        name for name in os.listdir(path) if os.path.isdir(os.path.join(path, name))
+        name for name in os.listdir(path)
+        if (selected is None or name in selected) and os.path.isdir(os.path.join(path, name))
     )
     for n in tqdm(volumes, desc=f'Прогресс создания {format}'):
         vol_path = os.path.join(path, n)
         chapters = []
         for name in sorted(os.listdir(vol_path)):
+            if selected is not None and name not in selected[n]:
+                continue
             if not os.path.isdir(os.path.join(vol_path, name)):
                 continue
             # Keep the original float syntax check, but sort without rounding.

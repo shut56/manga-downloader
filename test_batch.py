@@ -4,9 +4,16 @@ import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import ANY, Mock, patch
+from zipfile import ZipFile
+
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
 import httplib2
+import batch_selection
 import utils
 import main
 import batch_downloader as batch
@@ -15,6 +22,70 @@ import batch_downloader as batch
 LIB = "https://mangalib.me/ru/manga/a?lang=ru&x=1"
 GROUP = "https://web.usagi.one/b"
 OTHER = "https://hentailib.me/manga/c"
+
+
+class SelectionTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(redirect_stdout(StringIO()))
+        stack.enter_context(redirect_stderr(StringIO()))
+        self.items = {
+            url: SimpleNamespace(title="Одинаковое название", index=index,
+                                 volumes={"1": ["1", "2"], "2": ["1"]})
+            for index, url in enumerate((LIB, OTHER), 1)
+        }
+        self.tree = batch_selection.ChapterSelection(self.items, 2)
+        self.all_chapters = {("1", "1"), ("1", "2"), ("2", "1")}
+
+    def test_select_all_is_scoped_to_url(self):
+        tree = self.tree
+        tree.toggle((OTHER, "1", "1"))
+        tree.toggle((LIB, None, None))
+        self.assertEqual(tree.result(), {LIB: self.all_chapters, OTHER: {("1", "1")}})
+        for vol in ("1", "2"):
+            self.assertIn((LIB, vol, None), tree.checked)
+            self.assertNotIn((OTHER, vol, None), tree.checked)
+        tree.toggle((LIB, None, None))
+        self.assertEqual(tree.checked, {(OTHER, "1", "1")})
+
+    def test_volume_and_chapter_synchronization(self):
+        tree = self.tree
+        tree.toggle((OTHER, None, None))
+        tree.toggle((LIB, "1", None))
+        self.assertEqual(tree.result()[LIB], {("1", "1"), ("1", "2")})
+        self.assertNotIn((LIB, None, None), tree.checked)
+        tree.toggle((LIB, "1", None))
+        self.assertFalse(tree.result()[LIB])
+        for vol, ch in self.all_chapters:
+            tree.toggle((LIB, vol, ch))
+        self.assertIn((LIB, None, None), tree.checked)
+        self.assertIn((LIB, "1", None), tree.checked)
+        tree.toggle((LIB, "1", "1"))
+        self.assertNotIn((LIB, None, None), tree.checked)
+        self.assertNotIn((LIB, "1", None), tree.checked)
+        self.assertIn((LIB, "2", None), tree.checked)
+        self.assertEqual(tree.result(), {LIB: {("1", "2"), ("2", "1")}, OTHER: self.all_chapters})
+
+    def interact(self, keys):
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+            pipe.send_text(keys)
+            return batch_selection.select_batch(self.items, 2, main.custom_style)
+
+    def test_interactive_selection(self):
+        labels = [choice.title for choice in self.tree.choices]
+        self.assertEqual(labels.count("Выбрать все"), 2)
+        for url, item in self.items.items():
+            pos = self.tree.starts[url]
+            self.assertIn(f"[{item.index}/2] {item.title}", labels[pos - 2])
+            self.assertEqual(labels[pos - 1:pos + 1], [url, "Выбрать все"])
+        down, right, left = "\x1b[B", "\x1b[C", "\x1b[D"
+        self.assertEqual(self.interact(" " + right + down * 2 + " " + left + " \r"),
+                         {LIB: set(), OTHER: {("1", "1")}})
+        self.assertEqual(self.interact("ai" + down + " \r"),
+                         {LIB: {("1", "1"), ("1", "2")}, OTHER: set()})
+        with self.assertRaises(KeyboardInterrupt):
+            self.interact(" \x03\r")
 
 
 class QueueTests(unittest.TestCase):
@@ -28,6 +99,18 @@ class QueueTests(unittest.TestCase):
         self.err = stack.enter_context(redirect_stderr(StringIO()))
         self.fmt = Mock(return_value="images")
         self.token = Mock(return_value="dummy-secret")
+        self.select = stack.enter_context(patch.object(batch, "select_batch", side_effect=self.select_all))
+
+    @staticmethod
+    def select_all(prepared, total, style):
+        return {url: {(vol, ch) for vol, chapters in op.volumes.items() for ch in chapters}
+                for url, op in prepared.items()}
+
+    @staticmethod
+    def stub_metadata(op, url, host, fmt):
+        op.title = "Test"
+        op.volumes = {"1": ["2"]}
+        op.request = (url, host, fmt)
 
     def queue(self, *lines):
         self.path.write_text("\n".join(lines), encoding="utf-8")
@@ -61,16 +144,20 @@ class QueueTests(unittest.TestCase):
                   patch.object(batch.sys, "frozen", frozen, create=True),
                   patch.object(batch.sys, "executable", str(self.root / "EXE/app.exe")),
                   patch.object(batch, "__file__", str(self.root / "Python/batch_downloader.py")),
+                  patch.object(batch.Operation, "prepare", autospec=True, side_effect=self.stub_metadata) as prepare,
                   patch.object(batch.Operation, "download") as download):
                 path = batch.queue_path(f'"{name}"')
                 self.assertTrue(batch.run_queue(path, self.fmt, self.token))
-                download.assert_called_once_with(LIB, "mangalib.me", "images")
+                prepare.assert_called_once_with(ANY, LIB, "mangalib.me", "images")
+                download.assert_called_once_with({("1", "2")})
                 self.assertIn(f"Файл очереди: {fallback}", self.out.getvalue())
 
                 local.write_text(GROUP, encoding="utf-8")
+                prepare.reset_mock()
                 download.reset_mock()
                 self.assertTrue(batch.run_queue(path, self.fmt, self.token))
-                download.assert_called_once_with(GROUP, "web.usagi.one", "images")
+                prepare.assert_called_once_with(ANY, GROUP, "web.usagi.one", "images")
+                download.assert_called_once_with({("1", "2")})
                 self.assertIn(f"Файл очереди: {local}", self.out.getvalue())
                 self.assertEqual(batch.queue_candidates(fallback), [fallback])
 
@@ -143,8 +230,9 @@ class QueueTests(unittest.TestCase):
               patch.object(main, "ask_token", side_effect=["lib", "other"]) as token,
               patch.object(main, "select_chapters") as select,
               patch.object(main, "ask_continue") as again,
+              patch.object(batch.Operation, "prepare", autospec=True, side_effect=self.stub_metadata),
               patch.object(batch.Operation, "download", autospec=True) as download):
-            download.side_effect = lambda op, url, host, fmt: events.append((url, op.token, fmt))
+            download.side_effect = lambda op, selected: events.append((op.request[0], op.token, op.request[2]))
             main.run()
             select.assert_not_called()
             again.assert_not_called()
@@ -158,8 +246,9 @@ class QueueTests(unittest.TestCase):
         existing = self.root / "Моя очередь_retry.txt"
         existing.write_bytes(b"keep")
         lines = [LIB, "bad", GROUP, OTHER, GROUP + "2", LIB, GROUP + "?token=hidden"]
-        with patch.object(batch.Operation, "download", side_effect=[
-                ValueError("problem dummy-secret"), None, KeyboardInterrupt]) as download:
+        with (patch.object(batch.Operation, "prepare", autospec=True, side_effect=self.stub_metadata),
+              patch.object(batch.Operation, "download", side_effect=[
+                  ValueError("problem dummy-secret"), None, KeyboardInterrupt]) as download):
             self.queue(*lines)
         self.assertEqual(download.call_count, 3)
         retry = self.root / "Моя очередь_retry_2.txt"
@@ -304,6 +393,117 @@ class QueueTests(unittest.TestCase):
             *[{"data": {"pages": [{"url": "https://external.invalid/p.jpg"}]}}] * 2,
         ]
 
+    def test_prepare_before_selection_and_filter_both_loaders(self):
+        self.mock_downloads()
+
+        def choose(prepared, total, style):
+            self.assertEqual(list(prepared), [LIB, GROUP])
+            self.assertEqual([item.title for item in prepared.values()], ["A", "B"])
+            self.assertEqual([item.index for item in prepared.values()], [1, 2])
+            self.assertEqual(total, 2)
+            self.assertEqual(self.get.call_count, 3)
+            self.request.assert_not_called()
+            self.driver.get.assert_not_called()
+            main.MangaDownGroup.init_driver.assert_not_called()
+            return {LIB: {("1", "2")}, GROUP: {("1", "1")}}
+
+        self.select.side_effect = choose
+        self.queue(LIB, GROUP, LIB)
+        self.select.assert_called_once()
+        self.assertEqual(self.get.call_count, 4)
+        self.assertEqual(self.get.call_args.kwargs["params"], {"volume": "1", "number": "2"})
+        self.assertEqual(self.request.call_count, 2)
+        self.assertEqual(self.driver.get.call_args.args[0], "https://web.usagi.one/b/1/1?mtr=true")
+        self.assertEqual({p.relative_to(self.root).as_posix() for p in self.root.rglob("*.jpg")},
+                         {"A/vol1/2/1.jpg", "B/1/1/1.jpg"})
+        self.assertIn("Завершено операций: 2", self.out.getvalue())
+
+    def test_interactive_queue_with_identical_titles_and_sequential_drivers(self):
+        self.mock_downloads()
+        self.select.side_effect = batch_selection.select_batch
+        first, second = self.driver, Mock()
+        second.page_source = first.page_source
+        second.get_cookies.return_value = []
+
+        def start_driver(headless):
+            if not first.get.called:
+                return first
+            first.quit.assert_called_once()
+            return second
+
+        main.MangaDownGroup.init_driver.side_effect = start_driver
+        down, right = "\x1b[B", "\x1b[C"
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+            pipe.send_text(down * 2 + " " + right + right + down * 3 + " \r")
+            self.queue(GROUP, GROUP + "2", GROUP + "3")
+        self.assertEqual(self.get.call_count, 3)
+        self.assertEqual(main.MangaDownGroup.init_driver.call_count, 2)
+        self.assertEqual(first.get.call_args_list[0].args[0], GROUP)
+        self.assertEqual(second.get.call_args_list[0].args[0], GROUP + "3")
+        self.assertIn("/1/1?", first.get.call_args.args[0])
+        self.assertIn("/1/2?", second.get.call_args.args[0])
+        second.quit.assert_called_once()
+        self.assertIn("Завершено операций: 2", self.out.getvalue())
+        self.assertIn("Пропущено по выбору: 1", self.out.getvalue())
+        self.assertFalse(list(self.root.glob("*_retry*.txt")))
+
+    def test_archives_exclude_unselected_folders(self):
+        self.mock_downloads()
+        self.select.side_effect = lambda *_: {LIB: {("1", "1")}, GROUP: {("1", "2")}}
+        for folder in ("A/vol1/2", "A/vol9/1", "B/1/1", "B/9/2"):
+            old = self.root / folder / "1.jpg"
+            old.parent.mkdir(parents=True)
+            old.write_bytes(b"old")
+        self.fmt.return_value = "cbz"
+        self.queue(LIB, GROUP)
+        for archive in ("A/vol1.cbz", "B/1.cbz"):
+            with ZipFile(self.root / archive) as cbz:
+                self.assertEqual(len(cbz.namelist()), 1)
+                self.assertEqual(cbz.read(cbz.namelist()[0]), b"jpg")
+        self.assertEqual(len(list(self.root.rglob("*.cbz"))), 2)
+        self.assertEqual(sum(p.read_bytes() == b"old" for p in self.root.rglob("*.jpg")), 4)
+
+        self.fmt.return_value = "pdf"
+        self.select.side_effect = lambda *_: {GROUP: {("1", "1")}}
+        with patch("utils.build_pdf") as pdf:
+            self.queue(GROUP)
+            pdf.assert_called_once_with([str(self.root / "B/1/1/1.jpg")], str(self.root / "B"), "1")
+
+    def test_skip_before_interruption_excludes_later_titles_from_retry(self):
+        self.mock_downloads()
+        self.select.side_effect = lambda *_: {GROUP: {("1", "1")}, LIB: set()}
+        self.driver.get.side_effect = KeyboardInterrupt
+        self.queue(GROUP, LIB)
+        self.assertIn("Пропущено по выбору: 1", self.out.getvalue())
+        self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]), [GROUP])
+
+    def test_skip_all(self):
+        self.mock_downloads()
+        self.select.side_effect = lambda *_: {LIB: set(), GROUP: set()}
+        self.queue(LIB, GROUP)
+        self.assertIn("Пропущено по выбору: 2", self.out.getvalue())
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+        main.MangaDownGroup.init_driver.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_cancel_during_metadata(self):
+        self.mock_downloads()
+        self.get.side_effect = [self.get.return_value, KeyboardInterrupt]
+        self.queue(GROUP, LIB, OTHER)
+        self.select.assert_not_called()
+        main.MangaDownGroup.init_driver.assert_not_called()
+        self.request.assert_not_called()
+        self.assertIn("Прервано: " + LIB, self.out.getvalue())
+        self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]), [GROUP, LIB, OTHER])
+
+    def test_cancel_in_selector(self):
+        self.mock_downloads()
+        self.select.side_effect = KeyboardInterrupt
+        self.queue(GROUP, LIB)
+        self.request.assert_not_called()
+        main.MangaDownGroup.init_driver.assert_not_called()
+        self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]), [GROUP, LIB])
+
     def test_images_and_scope(self):
         self.mock_downloads()
         archives = []
@@ -328,7 +528,8 @@ class QueueTests(unittest.TestCase):
             self.assertNotIn("Cookie", request.kwargs["headers"])
             self.assertNotIn("Authorization", request.kwargs["headers"])
         self.assertEqual(self.get.call_args_list[0].kwargs["headers"]["Authorization"], "Bearer dummy-secret")
-        self.assertNotIn("Authorization", self.get.call_args.kwargs["headers"])
+        self.assertEqual(self.get.call_args_list[2].args[0], GROUP)
+        self.assertNotIn("Authorization", self.get.call_args_list[2].kwargs["headers"])
         self.driver.quit.assert_called_once()
         self.assertEqual(self.close.call_count, 4)  # MangaLib и три клиента Group
         self.assertIn("Завершено операций: 2", self.out.getvalue())
@@ -380,6 +581,7 @@ class QueueTests(unittest.TestCase):
         with (patch("os.system"), patch("questionary.text") as text,
               patch("questionary.select") as fmt, patch("questionary.checkbox") as chapters,
               patch("questionary.confirm") as again, patch("builtins.input", return_value="") as token,
+              patch.object(batch.Operation, "prepare", autospec=True, side_effect=self.stub_metadata) as prepare,
               patch.object(batch.Operation, "download") as download,
               patch.object(main.MangaDown_MLib, "get_manga_data"),
               patch.object(main.MangaDown_MLib, "get_chapters"),
@@ -389,7 +591,8 @@ class QueueTests(unittest.TestCase):
             chapters.return_value.ask.return_value = ["Том 1 Глава 2"]
             again.return_value.ask.side_effect = [True, False]
             runpy.run_module("main", run_name="__main__")
-            download.assert_called_once_with(LIB, "mangalib.me", "cbz")
+            prepare.assert_called_once_with(ANY, LIB, "mangalib.me", "cbz")
+            download.assert_called_once_with({("1", "2")})
             single.assert_called_once()
             chapters.assert_called_once()
             self.assertEqual(token.call_count, 2)
@@ -411,6 +614,9 @@ class QueueTests(unittest.TestCase):
         self.get.side_effect = [Mock(status_code=403), self.get.return_value, self.get.return_value]
         self.queue(LIB, GROUP)
         self.assertIn("HTTP 403", self.out.getvalue())
+        prepared, total, _ = self.select.call_args.args
+        self.assertEqual(list(prepared), [GROUP])
+        self.assertEqual((prepared[GROUP].index, total), (2, 2))
         self.assertIn("Завершено операций: 1", self.out.getvalue())
         self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]), [LIB])
 
@@ -419,7 +625,8 @@ class QueueTests(unittest.TestCase):
         self.driver.get.side_effect = KeyboardInterrupt
         self.queue(GROUP, LIB)
         self.driver.quit.assert_called_once()
-        self.assertEqual(self.get.call_count, 2)
+        self.assertEqual(self.get.call_count, 3)  # Одна HTML-страница Group и два запроса API MangaLib.
+        self.request.assert_not_called()
         self.assertIn("Прервано: " + GROUP, self.out.getvalue())
 
     def test_no_chapters(self):

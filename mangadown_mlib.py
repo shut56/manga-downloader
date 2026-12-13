@@ -49,7 +49,8 @@ class MangaDown_MLib:
         self.download()
         if self.batch:
             self.batch.check()
-        convert_output_file(self.my_cwd, self.manga_name, self.sel)
+        convert_output_file(self.my_cwd, self.manga_name, self.sel,
+                            selected=self.batch.archive_chapters if self.batch else None)
 
     def get_tok(self):
         """Запрашивает токен авторизации."""

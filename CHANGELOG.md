@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Download all available chapters sequentially from a TXT list of manga URLs and retry failed or unfinished titles using a separate file.
+- Download manga sequentially from a TXT list of URLs and retry failed or unfinished titles using a separate file.
+- Select all chapters, individual volumes, or specific chapters for each title before a batch starts. Batch archives include only selected chapters, and skipped titles stay out of retry files.
 
 ### Changed
 
