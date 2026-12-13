@@ -5,8 +5,6 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-import httplib2
-
 from exceptions import DownloadError
 from utils import sanitize_filename
 from mangadown_group import MangaDownGroup
@@ -81,32 +79,11 @@ def save_retry(path, urls):
             continue
 
 
-class ImageClient(httplib2.Http):
-    """Проверяем адрес и при повторном вызове request из-за редиректа."""
-
-    def __init__(self, host):
-        super().__init__(".cache")
-        self.host = host
-
-    def request(self, uri, method="GET", body=None, headers=None, **kwargs):
-        parts = urlsplit(uri)
-        if parts.scheme != "https" or parts.netloc.lower() != self.host:
-            headers = {k: v for k, v in (headers or {}).items()
-                       if k.lower() not in ("cookie", "authorization", "referer")}
-        return super().request(uri, method, body, headers, **kwargs)
-
-
 class Operation:
     def __init__(self, token=""):
         self.token = token
         self.error = None
         self.login_requested = False
-        self.client = None
-
-    def http(self, host):
-        if self.client is None:
-            self.client = ImageClient(host)
-        return self.client
 
     def failed(self, message):
         if self.error is None:
@@ -122,27 +99,23 @@ class Operation:
             raise DownloadError("Недопустимое имя папки манги, тома или главы")
 
     def download(self, url, domain, fmt):
-        try:
-            name = service(domain)
-            if name:
-                image, api, site = SERVICES[name]
-                loader = MangaDown_MLib(url, domain, image, fmt, api, site,
-                                        auto_start=False, batch=self)
-                available = any(loader.volumes.values())
-                for volume, chapters in loader.volumes.items():
-                    self.validate_component(volume)
-                    for chapter in chapters:
-                        self.validate_component(chapter)
-            else:
-                loader = MangaDownGroup(url, domain, fmt, auto_start=False, batch=self)
-                available = loader.links
-            if not available:
-                raise DownloadError("Нет доступных глав")
-            self.validate_component(sanitize_filename(loader.manga_name))
-            loader.start()
-        finally:
-            if self.client is not None:
-                self.client.close()
+        name = service(domain)
+        if name:
+            image, api, site = SERVICES[name]
+            loader = MangaDown_MLib(url, domain, image, fmt, api, site,
+                                    auto_start=False, batch=self)
+            available = any(loader.volumes.values())
+            for volume, chapters in loader.volumes.items():
+                self.validate_component(volume)
+                for chapter in chapters:
+                    self.validate_component(chapter)
+        else:
+            loader = MangaDownGroup(url, domain, fmt, auto_start=False, batch=self)
+            available = loader.links
+        if not available:
+            raise DownloadError("Нет доступных глав")
+        self.validate_component(sanitize_filename(loader.manga_name))
+        loader.start()
 
 
 def describe(error, tokens):

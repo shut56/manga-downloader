@@ -6,6 +6,8 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import httplib2
+import utils
 import main
 import batch_downloader as batch
 
@@ -178,15 +180,105 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]), [LIB, GROUP])
 
     def test_image_headers(self):
-        headers = {"Cookie": "x=y", "Authorization": "Bearer test", "Referer": GROUP + "?d=x"}
-        client = batch.ImageClient("web.usagi.one")
-        with patch("httplib2.Http.request") as request:
-            client.request(GROUP, headers=headers)
-            self.assertEqual(request.call_args.args[3], headers)
-            for url in ("http://web.usagi.one/a", GROUP.replace(".one", ".one.evil.org")):
-                client.request(url, headers=headers, redirections=3)
-                self.assertEqual(request.call_args.args[3], {})
-        client.close()
+        self.mock_downloads()
+        loader = main.MangaDownGroup(GROUP, "web.usagi.one", "images", auto_start=False)
+        loader.driver = self.driver
+        self.driver.get_cookies.return_value = [
+            {"name": "sid", "value": "test", "domain": "web.usagi.one", "path": "/img", "secure": True},
+            {"name": "shared", "value": "ok", "domain": ".usagi.one", "path": "/img", "secure": True},
+            {"name": "expired", "value": "old", "domain": ".usagi.one", "expiry": 1},
+            {"name": "foreign", "value": "no", "domain": "unrelated.invalid"},
+        ]
+        loader.refresh_http_client()
+        self.addCleanup(loader.http.close)
+        chapter = GROUP + "?d=private#fragment"
+        for host, expected in (("web.usagi.one", "sid=test; shared=ok"),
+                               ("cdn.usagi.one", "shared=ok"), ("sub.web.usagi.one", "shared=ok"),
+                               ("web.usagi.one.evil.org", None), ("unrelated.invalid", None)):
+            headers = loader.image_headers(f"https://{host}/img/p.jpg", chapter)
+            self.assertEqual(headers.get("Cookie"), expected)
+            self.assertEqual(headers["Referer"], GROUP)
+            self.assertNotIn("Authorization", headers)
+        for src in ("http://web.usagi.one/img/p", "https://web.usagi.one/img2/p"):
+            self.assertNotIn("Cookie", loader.image_headers(src, chapter))
+
+    def test_redirect_credentials(self):
+        with patch("requests.get") as get, patch("builtins.input", return_value="dummy"):
+            get.return_value.status_code = 200
+            get.return_value.content = b'<div class="py-1">Test</div>'
+            get.return_value.json.side_effect = [{"data": {"name": "A"}}, {"data": []}]
+            group = main.MangaDownGroup(GROUP, "web.usagi.one", "images", auto_start=False)
+            lib = main.MangaDown_MLib(LIB, "mangalib.me", main.IMG_URLS[0], "images",
+                                      "https://api.cdnlibs.org/api/manga", "1", auto_start=False)
+        group.driver = Mock()
+        group.driver.get_cookies.return_value = [{"name": "sid", "value": "test", "domain": group.domain}]
+        group.refresh_http_client()
+        self.addCleanup(group.http.close)
+        http = httplib2.Http()
+        self.addCleanup(http.close)
+        external = "https://external.invalid/p.jpg"
+        for host, make_headers, key in (
+            (group.domain, lambda url: group.image_headers(url, GROUP + "?d=private"), "Cookie"),
+            (lib.img_url, lib.image_headers, "Authorization"),
+        ):
+            self.assertNotIn(key, make_headers(external))
+            responses = [(httplib2.Response({"status": "302", "location": external}), b""),
+                         (httplib2.Response({"status": "200"}), b"jpg")]
+            with patch.object(http, "_conn_request", side_effect=responses) as send:
+                result, _ = utils.request_image(http, f"https://{host}/p.jpg", make_headers)
+                self.assertEqual(result.status, 200)
+                first, second = send.call_args_list
+                self.assertIn(key.lower(), first.args[-1])
+                self.assertNotIn("authorization", second.args[-1])
+                self.assertNotIn("cookie", second.args[-1])
+                self.assertNotIn("?", second.args[-1]["referer"])
+        self.assertNotIn("Authorization", lib.image_headers(f"http://{lib.img_url}/p.jpg"))
+
+    def test_cached_redirect_does_not_forward_credentials(self):
+        http = httplib2.Http()
+        self.addCleanup(http.close)
+        http.cache = Mock()
+        cached = b"status: 301\r\n-x-permanent-redirect-url: https://external.invalid/p.jpg\r\n\r\n"
+        http.cache.get.side_effect = lambda url: cached if url == GROUP else None
+        response = httplib2.Response({"status": "200"})
+        with patch.object(http, "_conn_request", return_value=(response, b"jpg")) as send:
+            utils.request_image(http, GROUP, lambda url: {"Cookie": "sid=test", "Referer": GROUP})
+            send.assert_called_once()
+            headers = send.call_args.args[-1]
+            self.assertNotIn("cookie", headers)
+            self.assertEqual(headers["referer"], GROUP)
+
+    def test_cdn_referer_and_mode_parity(self):
+        self.mock_downloads()
+        url = "https://1.seimanga.me/zamorozka"
+        self.driver.get_cookies.return_value = [{"name": "sid", "value": "test", "domain": "1.seimanga.me"}]
+        self.driver.page_source = """<script>rm_h.readerInit(['https://sei.one-way.work/','',"p.jpg"])</script>"""
+        self.get.return_value.content = (
+            b'<div class="py-1">Test</div><div class="chapters">'
+            b'<a class="chapter-link" href="/zamorozka/vol1/1?d=private"></a></div>')
+
+        def respond(src, headers, **kwargs):
+            status = 200 if headers.get("Referer") == url + "/vol1/1" else 403
+            return httplib2.Response({"status": str(status)}), b"jpg"
+
+        self.request.side_effect = respond
+        main.MangaDownGroup(url, "1.seimanga.me", "images")
+        self.queue(url)
+        single, queued = self.request.call_args_list
+        self.assertEqual(single, queued)
+        self.assertEqual(single.kwargs["headers"]["Referer"], url + "/vol1/1")
+        self.assertNotIn("Cookie", queued.kwargs["headers"])
+        self.assertIn("Завершено операций: 1", self.out.getvalue())
+        self.assertEqual(self.close.call_count, 4)
+
+    def test_forbidden_images_are_retryable(self):
+        self.mock_downloads()
+        self.request.return_value = httplib2.Response({"status": "403"}), b"denied"
+        self.queue(GROUP)
+        self.assertIn("HTTP 403", self.out.getvalue())
+        self.assertIn("Завершено операций: 0", self.out.getvalue())
+        self.assertEqual(list(batch.read_queue(self.root / "Моя очередь_retry.txt")[0]), [GROUP])
+        self.assertFalse(list(self.root.rglob("*.jpg")))
 
     def mock_downloads(self):
         stack = ExitStack()
@@ -233,12 +325,12 @@ class QueueTests(unittest.TestCase):
                 self.assertEqual((archive.with_suffix("") / chapter / "1.jpg").read_bytes(), b"jpg")
         self.assertEqual(self.request.call_count, 4)
         for request in self.request.call_args_list:
-            self.assertNotIn("Cookie", request.args[3])
-            self.assertNotIn("Authorization", request.args[3])
+            self.assertNotIn("Cookie", request.kwargs["headers"])
+            self.assertNotIn("Authorization", request.kwargs["headers"])
         self.assertEqual(self.get.call_args_list[0].kwargs["headers"]["Authorization"], "Bearer dummy-secret")
         self.assertNotIn("Authorization", self.get.call_args.kwargs["headers"])
         self.driver.quit.assert_called_once()
-        self.assertEqual(self.close.call_count, 2)
+        self.assertEqual(self.close.call_count, 4)  # MangaLib и три клиента Group
         self.assertIn("Завершено операций: 2", self.out.getvalue())
 
     def test_archives(self):
@@ -263,7 +355,7 @@ class QueueTests(unittest.TestCase):
         self.assertIn("HTTP 404", self.out.getvalue())
         self.assertIn("Ошибок: 2", self.out.getvalue())
         self.driver.quit.assert_called_once()
-        self.assertEqual(self.close.call_count, 2)
+        self.assertEqual(self.close.call_count, 4)  # MangaLib и три клиента Group
 
     def test_browser_login(self):
         self.mock_downloads()

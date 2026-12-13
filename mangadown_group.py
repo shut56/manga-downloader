@@ -1,4 +1,5 @@
 import os
+from http.cookiejar import DefaultCookiePolicy
 import random
 import time
 import re
@@ -7,7 +8,7 @@ from tqdm import tqdm
 import requests
 import httplib2
 from bs4 import BeautifulSoup
-from utils import convert_output_file, check_status, sanitize_filename
+from utils import convert_output_file, check_status, sanitize_filename, request_image
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from exceptions import ChapterFetchError, DownloadError, MangaNotFoundError
@@ -57,7 +58,7 @@ class MangaDownGroup:
         self.cwd = os.getcwd()
         self.driver = None
         self.http = None               # httplib2 клиент
-        self.cookie_header = ""        # строка Cookie из Selenium
+        self.cookies = None
         self.authenticated = False
         self.PROFILE_DIR_NAME = "chrome_profile"
 
@@ -90,6 +91,8 @@ class MangaDownGroup:
                 except Exception:
                     pass
                 self.driver = None
+            if self.http is not None:
+                self.http.close()
 
     def get_manga_data(self):
         """Получает название манги из HTML страницы."""
@@ -185,7 +188,7 @@ class MangaDownGroup:
                     continue
                 absolute = urljoin(self.url, href)
                 query = parse_qs(urlparse(absolute).query, keep_blank_values=True)
-                if self.batch and urlparse(absolute).netloc.lower() != self.domain:
+                if urlparse(absolute).netloc.lower() != self.domain:
                     continue
                 if query.get("d", [""])[0]:
                     auth_links[self._normalize_link(href)] = href
@@ -246,28 +249,41 @@ class MangaDownGroup:
         return True
 
     def refresh_http_client(self):
-        """Создаёт httplib2 клиент и обновляет cookie_header из текущих cookies Selenium."""
-        self.http = self.batch.http(self.domain) if self.batch else httplib2.Http(".cache")
-
+        """Обновляет клиент и сохраняет область действия cookies из Chrome."""
+        if self.http is not None:
+            self.http.close()
+        self.http = httplib2.Http(".cache")
+        policy = DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain)
+        self.cookies = requests.cookies.RequestsCookieJar(policy=policy)
         if self.driver is None:
-            self.cookie_header = ""
             return
 
-        if self.batch and urlparse(self.driver.current_url).netloc.lower() != self.domain:
-            self.cookie_header = ""
-            return
-        cookies = self.driver.get_cookies()
-        if self.batch:
-            cookies = [c for c in cookies if c.get("path", "/") == "/"]
-        self.cookie_header = "; ".join(
-            f"{cookie['name']}={cookie['value']}"
-            for cookie in cookies
-        )
+        for item in self.driver.get_cookies():
+            domain = item.get("domain", "").lower()
+            domain_cookie = domain.startswith(".")
+            if domain != self.domain and not (domain_cookie and ("." + self.domain).endswith(domain)):
+                continue
+            cookie = requests.cookies.create_cookie(
+                item["name"], item["value"], domain=domain, path=item.get("path", "/"),
+                secure=item.get("secure", False), expires=item.get("expiry")
+            )
+            # Chrome отличает доменные cookies ведущей точкой.
+            cookie.domain_specified = domain_cookie
+            self.cookies.set_cookie(cookie)
+
+    def image_headers(self, url, chapter):
+        headers = self.headers_img.copy()
+        headers["Referer"] = urlparse(chapter)._replace(query="", fragment="").geturl()
+        request = requests.Request("GET", url).prepare()
+        cookies = requests.cookies.get_cookie_header(self.cookies, request)
+        if cookies:
+            headers["Cookie"] = cookies
+        return headers
 
     def authenticate_for_current_chapter(self):
         """
         Вызывается, когда требуется авторизация для текущей главы.
-        Если уже авторизованы, обновляет cookie_header (на случай протухания).
+        Если уже авторизованы, обновляет cookies (на случай протухания).
         Иначе запускает процесс ручной авторизации.
         """
         if self.authenticated:
@@ -372,21 +388,14 @@ class MangaDownGroup:
                 if ext not in ("jpg", "jpeg", "png", "svg", "gif", "webp"):
                     ext = "jpg"
 
-                headers = dict(self.headers_img)
-                if self.cookie_header:
-                    headers["Cookie"] = self.cookie_header
-                headers["Referer"] = full_url
-
                 label = f"том {vol}, глава {ch}, стр. {i}" if self.batch else src
                 attempt = 0
                 max_attempts = 10
 
                 while attempt < max_attempts:
                     try:
-                        resp, content = self.http.request(
-                            src,
-                            method="GET",
-                            headers=headers
+                        resp, content = request_image(
+                            self.http, src, lambda url: self.image_headers(url, full_url)
                         )
 
                         # Если доступ запрещён, пробуем обновить cookies и повторить
@@ -395,13 +404,11 @@ class MangaDownGroup:
 
                             if self.authenticated:
                                 self.refresh_http_client()
-                                headers["Cookie"] = self.cookie_header
                                 attempt += 1
                                 time.sleep(1)
                                 continue
 
                             self.authenticate_for_current_chapter()
-                            headers["Cookie"] = self.cookie_header
                             attempt += 1
                             time.sleep(1)
                             continue

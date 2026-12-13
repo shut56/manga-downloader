@@ -1,4 +1,6 @@
 import os
+from urllib.parse import urljoin
+import httplib2
 import json
 import math
 from decimal import Decimal, InvalidOperation
@@ -9,6 +11,31 @@ import zipfile
 from PIL import Image
 import tempfile
 from exceptions import DownloadError
+
+def request_image(http, url, headers_for):
+    """Пересчитываем права для каждого перехода с Cookie или Authorization."""
+    remaining = httplib2.DEFAULT_MAX_REDIRECTS
+    while True:
+        headers = headers_for(url)
+        if "Cookie" not in headers and "Authorization" not in headers:
+            return http.request(url, headers=headers, redirections=remaining)
+        # httplib2 может перенести Cookie на другой хост при перенаправлении.
+        try:
+            return http.request(url, headers=headers, redirections=0)
+        except httplib2.RedirectLimit as error:
+            if not remaining:
+                raise
+            if not error.response:
+                # Для перехода из кэша httplib2 не сообщает адрес назначения.
+                headers.pop("Cookie", None)
+                headers.pop("Authorization", None)
+                return http.request(url, headers=headers, redirections=remaining)
+            location = error.response.get("location")
+            if not location:
+                raise
+            url = urljoin(url, location)
+            remaining -= 1
+
 
 def selection():
     y = input("1 — PDF, 2 — CBZ, 3 — только изображения (по умолчанию PDF)")

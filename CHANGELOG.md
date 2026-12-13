@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed HTTP 403 errors on Seimanga in batch downloads by preserving the chapter Referer without its query parameters. Both modes now restrict cookies and tokens to their intended destinations.
 - Relative TXT queue paths now fall back to the application folder when the file is missing from the working directory. Missing files and invalid UTF-8 now have distinct error messages.
 
 ## [0.8.1] - 2026-12-13

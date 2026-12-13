@@ -1,11 +1,13 @@
 import re
+from contextlib import closing
+from urllib.parse import urlsplit
 import requests
 import os
 import time
 import random
 from tqdm import tqdm
 import httplib2
-from utils import convert_output_file, sanitize_filename
+from utils import convert_output_file, sanitize_filename, request_image
 from exceptions import ChapterFetchError, MangaNotFoundError
 
 class MangaDown_MLib:
@@ -87,8 +89,17 @@ class MangaDown_MLib:
 
     def download(self):
         """Скачивает все главы манги."""
-        h = self.batch.http(self.img_url) if self.batch else httplib2.Http('.cache')
+        with closing(httplib2.Http('.cache')) as http:
+            self._download(http)
 
+    def image_headers(self, url):
+        headers = self.headers.copy()
+        target = urlsplit(url)
+        if target.scheme != "https" or target.netloc.lower() != self.img_url:
+            headers.pop("Authorization", None)
+        return headers
+
+    def _download(self, http):
         for vol in self.volumes:
             for ch in self.volumes[vol]:
                 page_urls = self.get_pages(vol, ch)
@@ -107,18 +118,14 @@ class MangaDown_MLib:
                     if fileType not in ("jpg", "png", "svg", "gif"):
                         fileType = src.split(".")[-1][:4]
 
-                    if self.batch and (not fileType.isalnum() or fileType.lower() == "txt"):
-                        self.batch.failed(f"Недопустимое расширение страницы {i}")
-                        continue
-
                     try:
-                        response, content = h.request(src, headers=self.headers)
+                        response, content = request_image(http, src, self.image_headers)
 
                         while response.status in (429, 522):
                             print(f"Ошибка скачивания {label}: {response.status}")
                             time.sleep(1)
                             print("Повторное скачивание")
-                            response, content = h.request(src, headers=self.headers)
+                            response, content = request_image(http, src, self.image_headers)
 
                         if response.status != 200:
                             if self.batch:
