@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Download selected chapters as original images without creating or changing PDF or CBZ files.
 - Stable Windows releases now include the standalone executable and its SHA-256 checksum on GitHub.
 
 ## [0.8.1] - 2026-12-13
